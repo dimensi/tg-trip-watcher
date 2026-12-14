@@ -121,5 +121,5 @@ test('runReloadCommand returns error text when reload fails', async () => {
   const text = await runReloadCommand(async () => {
     throw new Error('boom');
   });
-  assert.match(text, /Ошибка reload: boom/);
+  assert.match(text, /Не удалось перезагрузить конфигурацию/);
 });

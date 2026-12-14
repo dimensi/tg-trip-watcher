@@ -88,3 +88,6 @@ export const parseTour = async (
   const trace = await parseTourWithTrace(text, llmParser);
   return trace.result;
 };
+
+export { parseStage1, stage1TextMessage, STAGE1_LIMITS, STAGE1_PARSER_VERSION } from './stage1';
+export type { Stage1Options, Stage1ReservationRequest } from './stage1';

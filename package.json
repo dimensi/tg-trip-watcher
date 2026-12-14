@@ -12,17 +12,23 @@
     "parse-post": "tsx src/cli/parsePost.ts",
     "lint": "eslint \"src/**/*.ts\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "tsx --test \"src/**/*.test.ts\" --test-ignore \"**/*.live.test.ts\""
+    "test": "node scripts/test.cjs",
+    "login": "tsx src/cli/login.ts",
+    "compare": "tsx src/llm/comparisonCli.ts",
+    "data": "node dist/ops/dataCli.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24.22 <25"
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0",
     "dotenv": "^16.4.7",
+    "echarts": "^6.1.0",
     "grammy": "^1.41.1",
     "openai": "^6.27.0",
     "pino": "^9.6.0",
+    "satori": "^0.18.3",
+    "sharp": "^0.34.5",
     "telegram": "^2.26.22",
     "zod": "^4.3.6"
   },

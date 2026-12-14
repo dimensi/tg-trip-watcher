@@ -1,39 +1,68 @@
 import pino from 'pino';
-import { envConfig } from '../config/env';
 
-const redactBotToken = (s: string): string => {
-  const t = envConfig.botToken;
-  if (!t || s.length === 0) return s;
-  return s.includes(t) ? s.split(t).join('[REDACTED_BOT_TOKEN]') : s;
-};
+// Only these scalar counters and flags are emitted. Payloads, errors, and arbitrary
+// messages may contain credentials, session data or private Telegram content.
+const numericFields = [
+  'attempt', 'maxAttempts', 'delayMs', 'seconds', 'offerIndex', 'confidence',
+  'prompt_tokens', 'completion_tokens', 'total_tokens',
+] as const;
+const booleanFields = ['matched', 'retryable'] as const;
+const modules = new Set([
+  'bot', 'bot-commands', 'db', 'json-config', 'llm-parser', 'onboarding',
+  'telegram-notifier', 'telegram-watcher', 'tour-service',
+]);
 
-const deepRedact = (v: unknown, depth = 0): unknown => {
-  if (depth > 15) return v;
-  if (typeof v === 'string') return redactBotToken(v);
-  if (v && typeof v === 'object') {
-    if (Array.isArray(v)) return v.map((x) => deepRedact(x, depth + 1));
-    const o = v as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const k of Object.keys(o)) {
-      out[k] = deepRedact(o[k], depth + 1);
-    }
-    return out;
+const metadata = (value: Record<string, unknown>): Record<string, unknown> => {
+  const result: Record<string, unknown> = {};
+  for (const key of numericFields) {
+    const field = Object.getOwnPropertyDescriptor(value, key)?.value;
+    if (typeof field === 'number' && Number.isFinite(field)) result[key] = field;
   }
-  return v;
+  for (const key of booleanFields) {
+    const field = Object.getOwnPropertyDescriptor(value, key)?.value;
+    if (typeof field === 'boolean') result[key] = field;
+  }
+  return result;
 };
 
-const errSerializer = (err: Error): Record<string, unknown> => {
-  const base = pino.stdSerializers.err(err);
-  return deepRedact(base) as Record<string, unknown>;
-};
+const events = new Set([
+  'Auto-connect failed', 'Bot handler error', 'Bot polling started', 'Config reloaded',
+  'Created default config file', 'Database migration complete', 'Fatal startup error',
+  'Failed to process Telegram message event', 'Failed to process message as tour',
+  'Failed to send Telegram notification', 'Failed to start watcher from saved session',
+  'Flood wait detected', 'OpenRouter usage', 'Starting Telegram watcher',
+  'Telegram connect failed', 'Tour notification sent', 'Tour saved',
+  'Unauthorized update ignored', 'Watcher error', 'Watcher started',
+]);
 
-/** Root logger: child loggers inherit `err` serializer (token-safe nested errors). */
 export const rootLogger = pino({
   level: process.env.LOG_LEVEL ?? 'info',
-  serializers: {
-    err: errSerializer,
+  hooks: {
+    logMethod(args, method) {
+      const [first, second] = args;
+      const record = first && typeof first === 'object' ? metadata(first as Record<string, unknown>) : {};
+      const usage = first && typeof first === 'object' ? Object.getOwnPropertyDescriptor(first, 'usage')?.value : undefined;
+      if (usage && typeof usage === 'object') record.usage = metadata(usage);
+      const event = typeof first === 'string' ? first : second;
+      method.call(this, record, typeof event === 'string' && events.has(event) ? event : 'Runtime event');
+    },
   },
 });
 
-export const createLogger = (module: string): pino.Logger =>
-  rootLogger.child({ module });
+const children = new Map<string, pino.Logger>();
+
+export const createLogger = (module: string): pino.Logger => {
+  const name = modules.has(module) ? module : 'runtime';
+  const existing = children.get(name);
+  if (existing) return existing;
+  const child = rootLogger.child({ module: name });
+  children.set(name, child);
+  return child;
+};
+
+export const configureRuntimeLogLevel = (): void => {
+  const level = process.env.LOG_LEVEL;
+  if (!level) return;
+  rootLogger.level = level;
+  for (const child of children.values()) child.level = level;
+};

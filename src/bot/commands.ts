@@ -1,8 +1,6 @@
-import { getJsonConfig, JsonConfig, updateJsonConfig } from '../config';
-import { createLogger } from '../logging/logger';
-import { bot, sendMessage } from './index';
-
-const logger = createLogger('bot-commands');
+import { escapeHtml } from '../security/telegram';
+import type { Composer, Context } from 'grammy';
+import type { JsonConfig } from '../config';
 
 type RuntimeStatus = { authorized: boolean; watching: boolean };
 type ReloadRuntime = () => Promise<void>;
@@ -26,71 +24,7 @@ export const BOT_COMMANDS = [
   { command: 'rmchannel', description: 'Удалить канал мониторинга' },
 ] as const;
 
-const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-
-const RETRYABLE_NETWORK_CODES = new Set([
-  'EAI_AGAIN',
-  'EAI_NODATA',
-  'ENOTFOUND',
-  'ETIMEDOUT',
-  'ECONNRESET',
-  'ECONNREFUSED',
-  'ENETUNREACH',
-]);
-
-/** Grammy HttpError nests the underlying fetch error under `.error`; Node may use `.cause`. */
-const getNetworkErrorCode = (err: unknown): string | undefined => {
-  if (!err || typeof err !== 'object') return undefined;
-  const o = err as Record<string, unknown>;
-  const nested = o.error;
-  if (nested && typeof nested === 'object') {
-    const e = nested as { code?: unknown; errno?: unknown };
-    if (typeof e.code === 'string') return e.code;
-    if (typeof e.errno === 'string') return e.errno;
-  }
-  if (typeof o.code === 'string') return o.code;
-  const cause = o.cause;
-  if (cause && typeof cause === 'object') {
-    const c = (cause as { code?: unknown }).code;
-    if (typeof c === 'string') return c;
-  }
-  return undefined;
-};
-
-const isRetryableSetCommandsError = (err: unknown): boolean => {
-  const code = getNetworkErrorCode(err);
-  return code !== undefined && RETRYABLE_NETWORK_CODES.has(code);
-};
-
-const setMyCommandsWithRetry = async (
-  commands: typeof BOT_COMMANDS,
-  maxAttempts = 6
-): Promise<void> => {
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      await bot.api.setMyCommands(commands);
-      if (attempt > 1) {
-        logger.info({ attempt }, 'setMyCommands succeeded after retry');
-      }
-      return;
-    } catch (err) {
-      const retryable = isRetryableSetCommandsError(err);
-      if (!retryable || attempt === maxAttempts) {
-        logger.error({ err, attempt, maxAttempts, retryable }, 'Failed to register bot commands via setMyCommands');
-        return;
-      }
-      const delayMs = Math.min(1000 * 2 ** (attempt - 1), 30_000);
-      logger.warn(
-        { attempt, maxAttempts, delayMs, code: getNetworkErrorCode(err) },
-        'setMyCommands failed, retrying'
-      );
-      await sleep(delayMs);
-    }
-  }
-};
+const reply = (ctx: Context, text: string) => ctx.reply(text, { parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
 
 const HELP_TEXT = `<b>Доступные команды:</b>
 
@@ -117,37 +51,40 @@ export const formatStatusText = (cfg: JsonConfig, status: RuntimeStatus): string
 
   return [
     '<b>Статус бота</b>',
-    `Пользователь Telegram: ${status.authorized ? '✅ подключен' : '❌ не подключен'}`,
-    `Мониторинг: ${status.watching ? '✅ активен' : '❌ не активен'}`,
-    `Привязанный чат: ${chatBinding}`,
+    `Пользователь Telegram: ${escapeHtml(String(status.authorized ? '✅ подключен' : '❌ не подключен'))}`,
+    `Мониторинг: ${escapeHtml(String(status.watching ? '✅ активен' : '❌ не активен'))}`,
+    `Привязанный чат: ${escapeHtml(String(chatBinding))}`,
     '',
     '<b>Каналы</b>',
-    `${channels}`,
-    `Сессия: ${cfg.telegram.sessionPath}`,
+    `${escapeHtml(String(channels))}`,
+    `Сессия: ${escapeHtml(String(cfg.telegram.sessionPath))}`,
     '',
     '<b>Фильтры</b>',
-    `Цена до: ${cfg.filters.maxPrice ?? 'не задана'}`,
-    `Города вылета: ${cities}`,
-    `Города прилёта: ${cfg.filters.arrivalCities.length > 0 ? cfg.filters.arrivalCities.join(', ') : 'любые'}`,
-    `Ночей: ${cfg.filters.minNights ?? '—'} — ${cfg.filters.maxNights ?? '—'}`,
-    `Даты: ${cfg.filters.dateFrom ?? '—'} — ${cfg.filters.dateTo ?? '—'}`,
+    `Цена до: ${escapeHtml(String(cfg.filters.maxPrice ?? 'не задана'))}`,
+    `Города вылета: ${escapeHtml(String(cities))}`,
+    `Города прилёта: ${escapeHtml(String(cfg.filters.arrivalCities.length > 0 ? cfg.filters.arrivalCities.join(', ') : 'любые'))}`,
+    `Ночей: ${escapeHtml(String(cfg.filters.minNights ?? '—'))} — ${escapeHtml(String(cfg.filters.maxNights ?? '—'))}`,
+    `Даты: ${escapeHtml(String(cfg.filters.dateFrom ?? '—'))} — ${escapeHtml(String(cfg.filters.dateTo ?? '—'))}`,
     '',
     '<b>LLM</b>',
-    `Модель: ${cfg.openRouter.model}`,
-    `Таймаут: ${cfg.openRouter.timeoutMs} ms`,
-    `Повторы: ${cfg.openRouter.maxRetries}`,
-    `Лимит текста: ${cfg.openRouter.maxInputChars}`,
-    `Макс. стоимость: ${cfg.openRouter.maxCostUsd}`,
+    `Модель: ${escapeHtml(String(cfg.openRouter.model))}`,
+    `Таймаут: ${escapeHtml(String(cfg.openRouter.timeoutMs))} ms`,
+    `Повторы: ${escapeHtml(String(cfg.openRouter.maxRetries))}`,
+    `Лимит текста: ${escapeHtml(String(cfg.openRouter.maxInputChars))}`,
+    `Макс. стоимость: ${escapeHtml(String(cfg.openRouter.maxCostUsd))}`,
   ].join('\n');
 };
+
+function commandStatus(cfg: JsonConfig, status: RuntimeStatus): string {
+  return formatStatusText(cfg, status).split('\n\n<b>LLM</b>')[0];
+}
 
 export const runReloadCommand = async (reloadRuntime: ReloadRuntime): Promise<string> => {
   try {
     await reloadRuntime();
     return '✅ Конфигурация и подписки перезагружены.';
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : 'unknown';
-    return `❌ Ошибка reload: ${reason}`;
+  } catch {
+    return '❌ Не удалось перезагрузить конфигурацию.';
   }
 };
 
@@ -158,60 +95,52 @@ export const resetFilters = (config: JsonConfig): void => {
   };
 };
 
-export const setupCommands = (
+export const setupCommands = <C extends Context>(
+  bot: Composer<C>,
   getStatus: () => RuntimeStatus,
-  reloadRuntime: ReloadRuntime
+  getJsonConfig: () => JsonConfig,
+  updateJsonConfig: (update: (draft: JsonConfig) => void) => void,
 ): void => {
-  void setMyCommandsWithRetry(BOT_COMMANDS);
 
   bot.command('help', async (ctx) => {
-    await sendMessage(ctx.chat.id, HELP_TEXT);
+    await reply(ctx, HELP_TEXT);
   });
 
   bot.command('status', async (ctx) => {
-    const chatId = ctx.chat.id;
     const cfg = getJsonConfig();
     const status = getStatus();
-    await sendMessage(chatId, formatStatusText(cfg, status));
+    await reply(ctx, commandStatus(cfg, status));
   });
 
   bot.command('filters', async (ctx) => {
-    const chatId = ctx.chat.id;
     const f = getJsonConfig().filters;
     const lines = [
       '<b>Фильтры:</b>',
-      `Макс. цена: ${f.maxPrice ?? 'не задана'}`,
-      `Города вылета: ${f.departureCities.length > 0 ? f.departureCities.join(', ') : 'любые'}`,
-      `Города прилёта: ${f.arrivalCities.length > 0 ? f.arrivalCities.join(', ') : 'любые'}`,
-      `Ночей: ${f.minNights ?? '—'} — ${f.maxNights ?? '—'}`,
-      `Даты: ${f.dateFrom ?? '—'} — ${f.dateTo ?? '—'}`,
+      `Макс. цена: ${escapeHtml(String(f.maxPrice ?? 'не задана'))}`,
+      `Города вылета: ${escapeHtml(String(f.departureCities.length > 0 ? f.departureCities.join(', ') : 'любые'))}`,
+      `Города прилёта: ${escapeHtml(String(f.arrivalCities.length > 0 ? f.arrivalCities.join(', ') : 'любые'))}`,
+      `Ночей: ${escapeHtml(String(f.minNights ?? '—'))} — ${escapeHtml(String(f.maxNights ?? '—'))}`,
+      `Даты: ${escapeHtml(String(f.dateFrom ?? '—'))} — ${escapeHtml(String(f.dateTo ?? '—'))}`,
     ];
-    await sendMessage(chatId, lines.join('\n'));
-  });
-
-  bot.command('resetfilters', async (ctx) => {
-    updateJsonConfig(resetFilters);
-    await sendMessage(ctx.chat.id, '✅ Все фильтры сброшены. Поиск туров остановлен.');
+    await reply(ctx, lines.join('\n'));
   });
 
   bot.command('setprice', async (ctx) => {
-    const chatId = ctx.chat.id;
     const args = ctx.match ?? '';
     const price = Number(args);
-    if (!args || Number.isNaN(price) || price <= 0) {
-      await sendMessage(chatId, 'Использование: /setprice 50000');
+    if (!args || !Number.isSafeInteger(price) || price <= 0) {
+      await reply(ctx, 'Использование: /setprice 50000');
       return;
     }
     updateJsonConfig((d) => { d.filters.maxPrice = price; });
-    await sendMessage(chatId, `Макс. цена: ${price} ₽`);
+    await reply(ctx, `Макс. цена: ${escapeHtml(String(price))} ₽`);
   });
 
   bot.command('nights', async (ctx) => {
-    const chatId = ctx.chat.id;
     const raw = (ctx.match ?? '').trim();
     if (!raw) {
-      await sendMessage(
-        chatId,
+      await reply(
+        ctx,
         [
           'Использование:',
           '/nights 5 12 — от 5 до 12 ночей',
@@ -228,7 +157,7 @@ export const setupCommands = (
         delete d.filters.minNights;
         delete d.filters.maxNights;
       });
-      await sendMessage(chatId, 'Ограничение по ночам снято (любое число ночей).');
+      await reply(ctx, 'Ограничение по ночам снято (любое число ночей).');
       return;
     }
 
@@ -236,172 +165,158 @@ export const setupCommands = (
     if (parts.length === 1) {
       const n = Number(parts[0]);
       if (Number.isNaN(n) || n < 0 || !Number.isInteger(n)) {
-        await sendMessage(chatId, 'Укажите целое число ночей, например: /nights 7');
+        await reply(ctx, 'Укажите целое число ночей, например: /nights 7');
         return;
       }
       updateJsonConfig((d) => {
         d.filters.minNights = n;
         d.filters.maxNights = n;
       });
-      await sendMessage(chatId, `Ночей: ровно ${n}`);
+      await reply(ctx, `Ночей: ровно ${escapeHtml(String(n))}`);
       return;
     }
 
     if (parts.length === 2) {
       const [min, max] = parts.map(Number);
       if (Number.isNaN(min) || Number.isNaN(max) || min < 0 || max < min || !Number.isInteger(min) || !Number.isInteger(max)) {
-        await sendMessage(chatId, 'Некорректные значения. Пример: /nights 5 12');
+        await reply(ctx, 'Некорректные значения. Пример: /nights 5 12');
         return;
       }
       updateJsonConfig((d) => {
         d.filters.minNights = min;
         d.filters.maxNights = max;
       });
-      await sendMessage(chatId, `Ночей: ${min} — ${max}`);
+      await reply(ctx, `Ночей: ${escapeHtml(String(min))} — ${escapeHtml(String(max))}`);
       return;
     }
 
-    await sendMessage(chatId, 'Слишком много аргументов. Пример: /nights 5 12 или /nights 7');
+    await reply(ctx, 'Слишком много аргументов. Пример: /nights 5 12 или /nights 7');
   });
 
   bot.command('dates', async (ctx) => {
-    const chatId = ctx.chat.id;
     const parts = (ctx.match ?? '').split(/\s+/);
     if (parts.length !== 2) {
-      await sendMessage(chatId, 'Использование: /dates 2026-03-01 2026-09-01');
+      await reply(ctx, 'Использование: /dates 2026-03-01 2026-09-01');
       return;
     }
     const [from, to] = parts;
     const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
     if (!dateRegex.test(from) || !dateRegex.test(to)) {
-      await sendMessage(chatId, 'Формат дат: YYYY-MM-DD. Пример: /dates 2026-03-01 2026-09-01');
+      await reply(ctx, 'Формат дат: YYYY-MM-DD. Пример: /dates 2026-03-01 2026-09-01');
       return;
     }
     if (from > to) {
-      await sendMessage(chatId, 'Дата начала должна быть раньше даты конца.');
+      await reply(ctx, 'Дата начала должна быть раньше даты конца.');
       return;
     }
     updateJsonConfig((d) => { d.filters.dateFrom = from; d.filters.dateTo = to; });
-    await sendMessage(chatId, `Даты: ${from} — ${to}`);
+    await reply(ctx, `Даты: ${escapeHtml(String(from))} — ${escapeHtml(String(to))}`);
   });
 
   bot.command('addcity', async (ctx) => {
-    const chatId = ctx.chat.id;
     const args = ctx.match ?? '';
     if (!args) {
-      await sendMessage(chatId, 'Использование: /addcity Казань');
+      await reply(ctx, 'Использование: /addcity Казань');
       return;
     }
     const cfg = getJsonConfig();
     if (cfg.filters.departureCities.includes(args)) {
-      await sendMessage(chatId, `${args} уже в списке`);
+      await reply(ctx, `${escapeHtml(String(args))} уже в списке`);
       return;
     }
     updateJsonConfig((d) => { d.filters.departureCities.push(args); });
-    await sendMessage(chatId, `Добавлен: ${args}\nГорода: ${getJsonConfig().filters.departureCities.join(', ')}`);
+    await reply(ctx, `Добавлен: ${escapeHtml(String(args))}\nГорода: ${escapeHtml(String(getJsonConfig().filters.departureCities.join(', ')))}`);
   });
 
   bot.command('rmcity', async (ctx) => {
-    const chatId = ctx.chat.id;
     const args = ctx.match ?? '';
     if (!args) {
-      await sendMessage(chatId, 'Использование: /rmcity Казань');
+      await reply(ctx, 'Использование: /rmcity Казань');
       return;
     }
     const cfg = getJsonConfig();
     if (!cfg.filters.departureCities.includes(args)) {
-      await sendMessage(chatId, `${args} не найден в списке`);
+      await reply(ctx, `${escapeHtml(String(args))} не найден в списке`);
       return;
     }
     updateJsonConfig((d) => {
       d.filters.departureCities = d.filters.departureCities.filter((c) => c !== args);
     });
     const cities = getJsonConfig().filters.departureCities;
-    await sendMessage(chatId, `Удалён: ${args}\nГорода: ${cities.length > 0 ? cities.join(', ') : 'любые'}`);
+    await reply(ctx, `Удалён: ${escapeHtml(String(args))}\nГорода: ${escapeHtml(String(cities.length > 0 ? cities.join(', ') : 'любые'))}`);
   });
 
   bot.command('addarrcity', async (ctx) => {
-    const chatId = ctx.chat.id;
     const args = (ctx.match ?? '').trim();
     if (!args) {
-      await sendMessage(chatId, 'Использование: /addarrcity Стамбул');
+      await reply(ctx, 'Использование: /addarrcity Стамбул');
       return;
     }
     const cfg = getJsonConfig();
     if (cfg.filters.arrivalCities.includes(args)) {
-      await sendMessage(chatId, `${args} уже в списке прилёта`);
+      await reply(ctx, `${escapeHtml(String(args))} уже в списке прилёта`);
       return;
     }
     updateJsonConfig((d) => { d.filters.arrivalCities.push(args); });
-    await sendMessage(chatId, `Добавлен прилёт: ${args}\nГорода прилёта: ${getJsonConfig().filters.arrivalCities.join(', ')}`);
+    await reply(ctx, `Добавлен прилёт: ${escapeHtml(String(args))}\nГорода прилёта: ${escapeHtml(String(getJsonConfig().filters.arrivalCities.join(', ')))}`);
   });
 
   bot.command('rmarrcity', async (ctx) => {
-    const chatId = ctx.chat.id;
     const args = (ctx.match ?? '').trim();
     if (!args) {
-      await sendMessage(chatId, 'Использование: /rmarrcity Стамбул');
+      await reply(ctx, 'Использование: /rmarrcity Стамбул');
       return;
     }
     const cfg = getJsonConfig();
     if (!cfg.filters.arrivalCities.includes(args)) {
-      await sendMessage(chatId, `${args} не найден в списке прилёта`);
+      await reply(ctx, `${escapeHtml(String(args))} не найден в списке прилёта`);
       return;
     }
     updateJsonConfig((d) => {
       d.filters.arrivalCities = d.filters.arrivalCities.filter((c) => c !== args);
     });
     const cities = getJsonConfig().filters.arrivalCities;
-    await sendMessage(chatId, `Удалён прилёт: ${args}\nГорода прилёта: ${cities.length > 0 ? cities.join(', ') : 'любые'}`);
-  });
-
-  bot.command('reload', async (ctx) => {
-    const chatId = ctx.chat.id;
-    const result = await runReloadCommand(reloadRuntime);
-    await sendMessage(chatId, result);
+    await reply(ctx, `Удалён прилёт: ${escapeHtml(String(args))}\nГорода прилёта: ${escapeHtml(String(cities.length > 0 ? cities.join(', ') : 'любые'))}`);
   });
 
   bot.command('channels', async (ctx) => {
-    const chatId = ctx.chat.id;
     const channels = getJsonConfig().telegram.channels;
     if (channels.length === 0) {
-      await sendMessage(chatId, 'Каналы не указаны. Добавьте: /addchannel @channel');
+      await reply(ctx, 'Каналы не указаны. Добавьте: /addchannel @channel');
       return;
     }
-    await sendMessage(chatId, `<b>Каналы:</b>\n${channels.join('\n')}`);
+    await reply(ctx, `<b>Каналы:</b>\n${escapeHtml(String(channels.join('\n')))}`);
   });
 
   bot.command('addchannel', async (ctx) => {
-    const chatId = ctx.chat.id;
     const args = ctx.match ?? '';
     if (!args) {
-      await sendMessage(chatId, 'Использование: /addchannel @channel');
+      await reply(ctx, 'Использование: /addchannel @channel');
       return;
     }
     const cfg = getJsonConfig();
     if (cfg.telegram.channels.includes(args)) {
-      await sendMessage(chatId, `${args} уже в списке`);
+      await reply(ctx, `${escapeHtml(String(args))} уже в списке`);
       return;
     }
     updateJsonConfig((d) => { d.telegram.channels.push(args); });
-    await sendMessage(chatId, `Добавлен: ${args}`);
+    await reply(ctx, `Добавлен: ${escapeHtml(String(args))}`);
   });
 
   bot.command('rmchannel', async (ctx) => {
-    const chatId = ctx.chat.id;
     const args = ctx.match ?? '';
     if (!args) {
-      await sendMessage(chatId, 'Использование: /rmchannel @channel');
+      await reply(ctx, 'Использование: /rmchannel @channel');
       return;
     }
     const cfg = getJsonConfig();
     if (!cfg.telegram.channels.includes(args)) {
-      await sendMessage(chatId, `${args} не найден`);
+      await reply(ctx, `${escapeHtml(String(args))} не найден`);
       return;
     }
     updateJsonConfig((d) => {
       d.telegram.channels = d.telegram.channels.filter((c) => c !== args);
     });
-    await sendMessage(chatId, `Удалён: ${args}`);
+    await reply(ctx, `Удалён: ${escapeHtml(String(args))}`);
   });
 };

@@ -1,0 +1,141 @@
+import { Composer, GrammyError, type Api, type Bot, type Context } from 'grammy';
+import { ownerPrivateGate, type BotOwnerAccess } from '../bot/access';
+import { registerReports, type ReportsOptions } from '../bot/reports';
+import { openReportSchedule, type ReportSchedule } from '../reports/schedule';
+import { registerBotUx, type BotUx } from '../bot/ux';
+import { installTelegramClaimTransport } from '../notifier/claimTransport';
+import type { TelegramSendMethod } from '../notifier/transport';
+import { openSQLiteTravelRuntime } from '../services/sqliteTravelRuntime';
+import { resolveTravelPipelineOptions, type TravelPipelineOptions } from '../services/travelPipeline';
+import type { TravelStore } from '../storage';
+import { createSQLiteBotPorts, offerCardInput, type BotRuntimePorts } from './botPorts';
+
+export { createSQLiteBotPorts } from './botPorts';
+export type { BotRuntimePorts } from './botPorts';
+
+export interface BotRuntimeAttachmentOptions {
+  authorization: BotOwnerAccess;
+  local: BotRuntimePorts;
+  pipeline?: TravelPipelineOptions;
+  clock?: () => number;
+  reportDatabasePath?: string;
+  reportRenderer?: ReportsOptions<Context>['renderer'];
+  runInteractive?: (handle: (pass: () => Promise<void>) => Promise<void>, next: () => Promise<void>) => Promise<void>;
+}
+
+export interface BotRuntimeOptions extends Omit<BotRuntimeAttachmentOptions, 'clock'> {
+  path: string;
+  travel: Omit<Parameters<typeof openSQLiteTravelRuntime>[1], 'delivery'>;
+  storage?: Parameters<typeof openSQLiteTravelRuntime>[3];
+}
+
+function telegramSend(api: Api): TelegramSendMethod {
+  return async ({ chat_id, text, reply_markup, ...options }, signal) => {
+    try {
+      // grammY's Node declarations use its polyfill type. The client reads
+      // aborted and subscribes to abort events, both supported by the native signal.
+      const result = await api.sendMessage(chat_id, text, {
+        ...options, reply_markup: reply_markup && { inline_keyboard: reply_markup.inline_keyboard.map((row) => [...row]) },
+      }, signal as unknown as Parameters<Api['sendMessage']>[3]);
+      return { body: { ok: true, result } };
+    } catch (error) {
+      if (!(error instanceof GrammyError)) throw error;
+      return { body: { ok: false, error_code: error.error_code, parameters: error.parameters } };
+    }
+  };
+}
+
+/** Create the transport before opening SQLite, then attach once before polling. */
+export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, options: BotRuntimeAttachmentOptions) {
+  const { authorization, local, clock = Date.now } = options;
+  let storage: TravelStore | undefined;
+  let ux: BotUx<C> | undefined;
+  let reports: ReturnType<typeof registerReports<C>> | undefined;
+  let schedule: ReportSchedule | undefined;
+  const recipientActor = ({ chatId }: { chatId: string }) => {
+    const owner = authorization.ownerUserId();
+    return owner !== null && Number.isSafeInteger(owner) && owner > 0 && owner === authorization.configuredChatId()
+      && String(owner) === chatId ? { ownerUserId: owner, chatId: owner } : undefined;
+  };
+  const { delivery, pipeline } = installTelegramClaimTransport({
+    send: telegramSend(bot.api),
+    isAvailable: () => storage !== undefined,
+    now: () => new Date(clock()),
+    authorizeRecipient(recipient) {
+      const actor = recipientActor(recipient);
+      return actor !== undefined && storage?.hasRecipientBinding(String(actor.ownerUserId), recipient.chatId) === true;
+    },
+    hydrateCard(card, recipient) {
+      const actor = recipientActor(recipient);
+      const details = actor && card.lease && storage?.hydrateDeliveryOffer(
+        String(actor.ownerUserId), recipient.chatId, card.lease, card.offer.versionId, card.matches,
+      );
+      if (details === null) return null;
+      if (!details) return undefined;
+      const { actionId, source, deal, profileNames } = offerCardInput(details);
+      return { actionId, source, deal, profileNames, matches: details.matches.map(({ match }) => match) };
+    },
+    confirmDeliverySubmission(cards, recipient) {
+      const actor = recipientActor(recipient);
+      if (!actor || !storage) return false;
+      const captures = cards.flatMap(({ card, matches }) => card.lease
+        ? [{ lease: card.lease, versionId: card.offer.versionId, refs: card.matches, matches }] : []);
+      return captures.length === cards.length &&
+        storage.confirmDeliverySubmission(String(actor.ownerUserId), recipient.chatId, captures);
+    },
+    keyboardForRecipient(recipient) {
+      const actor = recipientActor(recipient);
+      return ({ actionId }) => actor && actionId ? ux?.buildOfferActionCallbacks(actor, actionId) ?? {} : {};
+    },
+  }, options.pipeline ?? {}, (delivery, pipeline) => ({ delivery, pipeline }));
+
+  return {
+    delivery, pipeline,
+    attach(instance: TravelStore): BotUx<C> {
+      if (ux) throw new Error('Bot runtime attachment already used');
+      const access: BotOwnerAccess = {
+        ownerUserId: () => storage ? authorization.ownerUserId() : null,
+        configuredChatId: () => storage ? authorization.configuredChatId() : null,
+      };
+      const host = new Composer<C>();
+      host.use(ownerPrivateGate(access));
+      const ports = createSQLiteBotPorts(instance, access, local, clock);
+      if (options.reportDatabasePath) schedule = openReportSchedule(options.reportDatabasePath);
+      reports = registerReports(host, { access, store: instance, api: bot.api, clock, schedule,
+        renderer: options.reportRenderer, ...resolveTravelPipelineOptions(pipeline),
+        menu: async ctx => { await ux?.open(ctx); },
+      });
+      const registered = registerBotUx(host, ports, reports.open);
+      host.command('travel', (ctx) => registered.open(ctx));
+      const middleware = host.middleware();
+      bot.use((ctx, next) => {
+        if (!storage) return next();
+        const { runInteractive } = options;
+        return runInteractive ? runInteractive(async pass => { await middleware(ctx, pass); }, next) : middleware(ctx, next);
+      });
+      ux = registered;
+      storage = instance;
+      return registered;
+    },
+    tickReports: async () => { await reports?.tick(); },
+    invalidateReports: () => reports?.invalidate(),
+    detach(): void { storage = undefined; reports?.detach(); },
+    closeReports(): void { schedule?.close(); schedule = undefined; },
+  };
+}
+
+/** Standalone composition. The caller owns startup, onboarding and shutdown. */
+export function openBotRuntime<C extends Context>(bot: Bot<C>, options: BotRuntimeOptions) {
+  const { travel } = options;
+  const attachment = createBotRuntimeAttachment(bot, { ...options, clock: travel.clock });
+  const runtime = openSQLiteTravelRuntime(options.path, { ...travel, delivery: attachment.delivery },
+    attachment.pipeline, options.storage);
+  try {
+    return { ...runtime, ux: attachment.attach(runtime.storage), detach() { attachment.detach(); attachment.closeReports(); } };
+  } catch (error) {
+    attachment.detach();
+    attachment.closeReports();
+    runtime.storage.close();
+    throw error;
+  }
+}

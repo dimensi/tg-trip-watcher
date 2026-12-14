@@ -1,6 +1,11 @@
 import { Bot, BotError } from 'grammy';
-import { envConfig, getJsonConfig } from '../config';
+import { allowOwnerChat, isOwnerPrivateChat, ownerPrivateGate } from './access';
+import { envConfig, getStoredChatId, getTelegramOwnerUserId, loadRuntimeEnv } from '../config';
 import { createLogger } from '../logging/logger';
+
+import { telegramNoPreview } from '../security/telegram';
+
+loadRuntimeEnv();
 
 const logger = createLogger('bot');
 
@@ -9,40 +14,37 @@ export const bot = new Bot(envConfig.botToken, {
   client: { sensitiveLogs: false },
 });
 
-export const isStartCommand = (text: string | undefined): boolean => {
-  if (!text) return false;
-  return /^\/start(?:@\w+)?(?:\s|$)/.test(text.trim());
-};
+export { isStartCommand } from './access';
+export const shouldAllowUpdateByChat = (configuredChatId: number | null, incomingChatId: number,
+  text: string | undefined): boolean =>
+  allowOwnerChat(getTelegramOwnerUserId(), configuredChatId, incomingChatId, text);
 
-export const shouldAllowUpdateByChat = (
-  configuredChatId: number | null,
-  incomingChatId: number,
-  text: string | undefined
-): boolean => {
-  if (configuredChatId === null) return true;
-  if (configuredChatId === incomingChatId) return true;
-  return isStartCommand(text);
-};
+export const isAuthorizedBotUpdate = (
+  chat: { id: number; type: string } | undefined,
+  sender: { id: number; is_bot: boolean } | undefined,
+  text?: string,
+): boolean => isOwnerPrivateChat(chat, sender) && shouldAllowUpdateByChat(getStoredChatId(), chat.id, text);
 
-// Authorization middleware — silently drops messages from unauthorized chats
-bot.use(async (ctx, next) => {
-  const chatId = ctx.chat?.id;
-  if (!chatId) return;
-  const cfg = getJsonConfig();
-  const text = ctx.message?.text;
-  if (!shouldAllowUpdateByChat(cfg.chatId, chatId, text)) {
-    logger.warn({ chatId }, 'Unauthorized message ignored');
-    return;
-  }
-  await next();
-});
+bot.use(ownerPrivateGate({
+  ownerUserId: getTelegramOwnerUserId, configuredChatId: getStoredChatId,
+}, () => logger.warn('Unauthorized update ignored')));
 
 bot.catch((err: BotError) => {
   logger.error({ err: err.error, chatId: err.ctx.chat?.id, update: err.ctx.update }, 'Bot handler error');
 });
 
+// Legacy runtime callers append provider errors to these status messages.
+const legacyRuntimeErrors = [
+  '❌ Ошибка мониторинга:',
+  '❌ Не удалось применить каналы:',
+  '❌ Мониторинг не запущен:',
+];
+
 export const sendMessage = async (chatId: number, text: string): Promise<void> => {
-  await bot.api.sendMessage(chatId, text, { parse_mode: 'HTML' });
+  if (chatId !== getTelegramOwnerUserId() || chatId !== getStoredChatId()) return;
+  const legacyError = legacyRuntimeErrors.find((prefix) => text.startsWith(prefix));
+  const safeText = legacyError ? `${legacyError.slice(0, -1)}.` : text;
+  await bot.api.sendMessage(chatId, safeText, { parse_mode: 'HTML', ...telegramNoPreview });
 };
 
 export const createPollingOptions = (signal: AbortSignal): Parameters<typeof bot.start>[0] => ({

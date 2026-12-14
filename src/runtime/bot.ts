@@ -1,6 +1,7 @@
 import { Composer, GrammyError, type Api, type Bot, type Context } from 'grammy';
 import { ownerPrivateGate, type BotOwnerAccess } from '../bot/access';
 import { registerReports, type ReportsOptions } from '../bot/reports';
+import type { OpenAiCosts } from '../reports/openAiCosts';
 import { openReportSchedule, type ReportSchedule } from '../reports/schedule';
 import { registerBotUx, type BotUx } from '../bot/ux';
 import { installTelegramClaimTransport } from '../notifier/claimTransport';
@@ -19,6 +20,7 @@ export interface BotRuntimeAttachmentOptions {
   pipeline?: TravelPipelineOptions;
   clock?: () => number;
   reportDatabasePath?: string;
+  openAiCosts?: OpenAiCosts;
   reportRenderer?: ReportsOptions<Context>['renderer'];
   runInteractive?: (handle: (pass: () => Promise<void>) => Promise<void>, next: () => Promise<void>) => Promise<void>;
 }
@@ -52,6 +54,7 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
   let ux: BotUx<C> | undefined;
   let reports: ReturnType<typeof registerReports<C>> | undefined;
   let schedule: ReportSchedule | undefined;
+  let costSchedule: ReportSchedule | undefined;
   const recipientActor = ({ chatId }: { chatId: string }) => {
     const owner = authorization.ownerUserId();
     return owner !== null && Number.isSafeInteger(owner) && owner > 0 && owner === authorization.configuredChatId()
@@ -101,7 +104,8 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
       host.use(ownerPrivateGate(access));
       const ports = createSQLiteBotPorts(instance, access, local, clock);
       if (options.reportDatabasePath) schedule = openReportSchedule(options.reportDatabasePath);
-      reports = registerReports(host, { access, store: instance, api: bot.api, clock, schedule,
+      if (options.reportDatabasePath && options.openAiCosts) costSchedule = openReportSchedule(options.reportDatabasePath, true);
+      reports = registerReports(host, { access, store: instance, api: bot.api, clock, schedule, costSchedule, costs: options.openAiCosts,
         renderer: options.reportRenderer, ...resolveTravelPipelineOptions(pipeline),
         menu: async ctx => { await ux?.open(ctx); },
       });
@@ -120,7 +124,7 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
     tickReports: async () => { await reports?.tick(); },
     invalidateReports: () => reports?.invalidate(),
     detach(): void { storage = undefined; reports?.detach(); },
-    closeReports(): void { schedule?.close(); schedule = undefined; },
+    closeReports(): void { schedule?.close(); schedule = undefined; costSchedule?.close(); costSchedule = undefined; },
   };
 }
 

@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { openOpenAiCosts } from './reports/openAiCosts';
 import { loadRuntimeEnv } from './config';
 import { rootLogger } from './logging/logger';
 import { runTravelRuntime } from './runtime/bootstrap';
@@ -26,28 +29,35 @@ async function main() {
   }
   const transport = enabled === '1' && key ? openAiWholePostTransport(key) : undefined;
 
-  await runTravelRuntime({
-    primaryParser: transport && (fallback => wholePostParser(fallback, ({ revision: { post } }) =>
-      post.source === telegramSource && channels.some(username => {
-        const lease = lookup?.({ kind: 'username', value: username.toLowerCase() });
-        return lease?.authorized() === true && channelPeerId(lease.peer.channelId) === post.peerId;
-      }), transport)),
-    stage1: {
-      ...stage1,
-      approveA: request => stage1.approveA(request) && publicPosts.approveRevision(request.revision),
-    },
-    matching: { ...matching, readLegacyTour, ...readProductionPricing(process.env.TRIP_FAMILY_PRICE_EVIDENCE, username => {
-      const lease = lookup?.({ kind: 'username', value: username });
-      return lease?.authorized() ? channelPeerId(lease.peer.channelId) : undefined;
-    }) },
-    itinerary: { ...itinerary, verify: () => undefined },
-    llmProbe: true,
-    createHostWithSources: (bot, host) => {
-      const runtime = createTravelHostWithSources(bot, { ...host, sources });
-      lookup = runtime.lookupTelegram;
-      return runtime;
-    },
-  });
+  const data = dirname(process.env.SQLITE_PATH ?? './data/tours.db');
+  if (transport) mkdirSync(data, { recursive: true });
+  const usagePath = join(data, 'openai-usage.sqlite');
+  const costs = transport || existsSync(usagePath) ? openOpenAiCosts(usagePath) : undefined;
+  try {
+    await runTravelRuntime({
+      openAiCosts: costs,
+      primaryParser: transport && (fallback => wholePostParser(fallback, ({ revision: { post } }) =>
+        post.source === telegramSource && channels.some(username => {
+          const lease = lookup?.({ kind: 'username', value: username.toLowerCase() });
+          return lease?.authorized() === true && channelPeerId(lease.peer.channelId) === post.peerId;
+        }), transport, costs)),
+      stage1: {
+        ...stage1,
+        approveA: request => stage1.approveA(request) && publicPosts.approveRevision(request.revision),
+      },
+      matching: { ...matching, readLegacyTour, ...readProductionPricing(process.env.TRIP_FAMILY_PRICE_EVIDENCE, username => {
+        const lease = lookup?.({ kind: 'username', value: username });
+        return lease?.authorized() ? channelPeerId(lease.peer.channelId) : undefined;
+      }) },
+      itinerary: { ...itinerary, verify: () => undefined },
+      llmProbe: true,
+      createHostWithSources: (bot, host) => {
+        const runtime = createTravelHostWithSources(bot, { ...host, sources });
+        lookup = runtime.lookupTelegram;
+        return runtime;
+      },
+    });
+  } finally { costs?.close(); }
 }
 
 void main().catch(() => {

@@ -37,8 +37,7 @@ function installFakeTransports() {
     const payload = JSON.parse(init?.body ?? '{}');
     if (method === 'getMe') return reply(botInfo);
     if (method === 'setMyCommands') {
-      assert.ok(payload.commands.some(command => command.command === 'travel'));
-      assert.ok(payload.commands.some(command => command.command === 'setprice'));
+      assert.deepEqual(payload.commands.map(command => command.command), ['travel', 'reports', 'costs', 'status', 'help', 'start']);
       send({ type: 'command-menu' });
       return reply(true);
     }

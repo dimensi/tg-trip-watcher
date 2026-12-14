@@ -34,3 +34,14 @@ locations were withheld. Private corpora, credentials and cached replies are
 outside the repository.
 
 See [deployment.md](deployment.md) for SHA-only publication and startup checks.
+
+## OpenAI usage
+
+`/costs` shows today, yesterday and the current month in Moscow time. The daily
+private summary is due at 09:00 Moscow time and covers the previous calendar
+day. It uses the local SQLite ledger and makes no OpenAI request. An attempt
+without confirmed token usage stays visible separately and does not contribute
+a guessed cost. Amounts are estimates based on standard GPT-4o mini rates.
+Other providers and requests made before accounting began are outside this report.
+
+[OpenAI pricing](https://developers.openai.com/api/docs/pricing)

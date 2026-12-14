@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 import { Bot, InputFile } from 'grammy';
 import type { Message } from 'grammy/types';
 import { TravelStore } from '../storage';
+import { openOpenAiCosts } from '../reports/openAiCosts';
 import { openReportSchedule } from '../reports/schedule';
 import { ownerPrivateGate } from './access';
 import { registerReports } from './reports';
@@ -22,7 +23,7 @@ type Button = { text: string; callback_data: string };
 type Payload = { chat_id?: number; message_id?: number; text?: string; caption?: string; photo?: unknown;
   media?: { type: string; media: unknown; caption: string }; reply_markup?: { inline_keyboard: Button[][] } };
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, withCosts = false) {
   const directory = mkdtempSync(join(tmpdir(), 'telegram-reports-'));
   const path = join(directory, 'bot.sqlite');
   let now = monday - 10_000;
@@ -35,6 +36,8 @@ function fixture(t: TestContext) {
   const renderStarted = new Promise<void>(resolve => { entered = resolve; });
   const store = new TravelStore(path, { clock: () => now });
   let schedule = openReportSchedule(path);
+  let costSchedule = withCosts ? openReportSchedule(path, true) : undefined;
+  const costs = withCosts ? openOpenAiCosts(join(directory, 'costs.sqlite'), () => now) : undefined;
   store.bindRecipient(String(owner.id), String(owner.id));
   for (const [id, name] of [['a', 'Семья'], ['b', 'Поездка вдвоём']]) {
     store.saveProfile(String(owner.id), null, { kind: 'native',
@@ -65,7 +68,7 @@ function fixture(t: TestContext) {
       return { ok: true, result: message } as never;
     });
     bot.use(ownerPrivateGate(access));
-    const reports = registerReports(bot, { access, store, schedule, api: bot.api, clock: () => now,
+    const reports = registerReports(bot, { access, store, schedule, costSchedule, costs, api: bot.api, clock: () => now,
       globalIntervalMs: 10, recipientIntervalMs: 20, menu: async () => {},
       async renderer() {
         if (render === 'error') throw new Error('Renderer unavailable');
@@ -79,7 +82,7 @@ function fixture(t: TestContext) {
     return { reports, bot };
   };
   let { bot, reports } = open();
-  t.after(() => { reports.detach(); schedule.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  t.after(() => { reports.detach(); schedule.close(); costSchedule?.close(); costs?.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
   return {
     calls, store, storePath: path, renderStarted, resume: () => release?.(), now: () => now,
     setTime(value: number) { now = value; },
@@ -91,15 +94,17 @@ function fixture(t: TestContext) {
       reports.detach();
       schedule.close();
       schedule = openReportSchedule(path);
+      costSchedule?.close();
+      costSchedule = withCosts ? openReportSchedule(path, true) : undefined;
       ({ bot, reports } = open());
     },
     lastMessage() { return Array.from(messages.values()).at(-1)!; },
     controls() { return calls.filter(({ data }) => data.reply_markup).at(-1)?.data.reply_markup?.inline_keyboard.flat() ?? []; },
-    command(sender: number = owner.id) {
+    command(sender: number = owner.id, text = '/reports') {
       const id = ++sequence;
-      return bot.handleUpdate({ update_id: id, message: { message_id: id, text: '/reports',
+      return bot.handleUpdate({ update_id: id, message: { message_id: id, text,
         chat, date: Math.floor(now / 1000), from: { ...owner, id: sender },
-        entities: [{ offset: 0, length: 8, type: 'bot_command' }] } });
+        entities: [{ offset: 0, length: text.length, type: 'bot_command' }] } });
     },
     press(data: string, message: Message, sender: number = owner.id) {
       assert.ok(Buffer.byteLength(data) <= 64);
@@ -305,4 +310,33 @@ test('opt-out suppresses deferred scheduled text after definitive photo rejectio
   f.setTime(monday + 7000);
   await f.tick();
   assert.equal(f.calls.filter(({ method }) => method === 'sendMessage').length, 0);
+});
+
+test('cost summary is owner-only and morning usage catches up once after a restart', async t => {
+  const f = fixture(t, true);
+  await f.command(owner.id + 1, '/costs');
+  assert.equal(f.calls.length, 0);
+  await f.command(owner.id, '/costs');
+  assert.match(f.calls.at(-1)?.data.text ?? '', /OpenAI.*GPT-4o mini/u);
+  assert.match(f.calls.at(-1)?.data.text ?? '', /учёт ещё не вёлся/u);
+  f.setTime(monday + day - 1000);
+  await f.tick();
+  assert.equal(f.calls.length, 1);
+  f.setTime(monday + day + 7 * 3_600_000);
+  f.reopen();
+  await f.tick();
+  assert.equal(f.calls.length, 2);
+  assert.match(f.calls.at(-1)?.data.text ?? '', /запросов 0/u);
+  f.reopen();
+  f.setTime(f.now() + 6000);
+  await f.tick();
+  assert.equal(f.calls.length, 2);
+  f.setTime(monday + 3 * day + 7 * 3_600_000);
+  await f.tick();
+  f.setTime(f.now() + 6000);
+  await f.tick();
+  f.setTime(f.now() + 6000);
+  await f.tick();
+  assert.equal(f.calls.length, 4);
+  assert.notEqual(f.calls[2].data.text, f.calls[3].data.text);
 });

@@ -5,24 +5,7 @@ import { JsonConfig } from '../config';
 
 test('BOT_COMMANDS contains all expected command names', () => {
   const commands = BOT_COMMANDS.map((entry) => entry.command);
-  assert.deepEqual(commands, [
-    'start',
-    'help',
-    'status',
-    'filters',
-    'resetfilters',
-    'setprice',
-    'nights',
-    'dates',
-    'addcity',
-    'rmcity',
-    'addarrcity',
-    'rmarrcity',
-    'reload',
-    'channels',
-    'addchannel',
-    'rmchannel',
-  ]);
+  assert.deepEqual(commands, ['travel', 'reports', 'costs', 'status', 'help', 'start']);
 });
 
 test('resetFilters clears every filter and preserves unrelated config', () => {

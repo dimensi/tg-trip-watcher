@@ -6,43 +6,16 @@ type RuntimeStatus = { authorized: boolean; watching: boolean };
 type ReloadRuntime = () => Promise<void>;
 
 export const BOT_COMMANDS = [
-  { command: 'start', description: 'Запустить онбординг и подключение' },
+  { command: 'travel', description: 'Профили, источники и предложения' },
+  { command: 'reports', description: 'Отчёты о поездках' },
+  { command: 'costs', description: 'Расходы OpenAI' },
+  { command: 'status', description: 'Состояние бота' },
   { command: 'help', description: 'Список команд' },
-  { command: 'status', description: 'Текущее состояние и настройки' },
-  { command: 'filters', description: 'Показать фильтры' },
-  { command: 'resetfilters', description: 'Сбросить все фильтры' },
-  { command: 'setprice', description: 'Установить максимум цены' },
-  { command: 'nights', description: 'Ночи: min max, одно число, или off' },
-  { command: 'dates', description: 'Установить диапазон дат' },
-  { command: 'addcity', description: 'Добавить город вылета' },
-  { command: 'rmcity', description: 'Удалить город вылета' },
-  { command: 'addarrcity', description: 'Добавить город прибытия' },
-  { command: 'rmarrcity', description: 'Удалить город прибытия' },
-  { command: 'reload', description: 'Перезагрузить runtime-конфигурацию' },
-  { command: 'channels', description: 'Показать каналы мониторинга' },
-  { command: 'addchannel', description: 'Добавить канал мониторинга' },
-  { command: 'rmchannel', description: 'Удалить канал мониторинга' },
+  { command: 'start', description: 'Открыть бота' },
 ] as const;
 
 const reply = (ctx: Context, text: string) => ctx.reply(text, { parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
-
-const HELP_TEXT = `<b>Доступные команды:</b>
-
-/help — список команд
-/status — статус бота
-/filters — текущие фильтры
-/resetfilters — сбросить все фильтры
-/setprice 50000 — установить макс. цену
-/nights 5 12 — от 5 до 12 ночей; /nights 7 — ровно 7; /nights off — без ограничения
-/dates 2026-03-01 2026-09-01 — диапазон дат
-/addcity Казань — добавить город вылета
-/rmcity Казань — убрать город вылета
-/addarrcity Стамбул — добавить город прилёта
-/rmarrcity Стамбул — убрать город прилёта
-/reload — перезагрузить runtime-конфигурацию
-/channels — список каналов
-/addchannel @deals — добавить канал
-/rmchannel @deals — убрать канал`;
+const HELP_TEXT = BOT_COMMANDS.map(({ command, description }) => `/${command} — ${description}`).join('\n');
 
 export const formatStatusText = (cfg: JsonConfig, status: RuntimeStatus): string => {
   const channels = cfg.telegram.channels.length > 0 ? cfg.telegram.channels.join(', ') : 'не добавлены';

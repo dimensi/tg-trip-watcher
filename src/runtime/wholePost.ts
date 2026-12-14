@@ -5,6 +5,7 @@ import { OfferCandidateSchema, type EvidenceLocator, type OfferCandidate, type P
 import { isEligibleInlineUrl, scanInlineLinks } from '../domain/inlineLinks';
 import { resolveStage1Date, stage1DateToken, stage1NextDay } from '../parser/stage1Dates';
 import { normalizeStage1Geo } from '../parser/stage1Vocabulary';
+import type { OpenAiCosts } from '../reports/openAiCosts';
 import type { RevisionParser } from '../services/travelPorts';
 
 export const WHOLE_POST_VERSION = 'openai-whole-post-v2';
@@ -353,7 +354,7 @@ function groundPrice(message: RawSourceMessage, locator: EvidenceLocator, price:
 }
 
 export function wholePostParser(fallback: RevisionParser, authorize: (message: RawSourceMessage) => boolean,
-  transport: Transport): RevisionParser {
+  transport: Transport, costs?: Pick<OpenAiCosts, 'begin' | 'finish'>): RevisionParser {
   return {
     version: WHOLE_POST_VERSION,
     async parse(message, context) {
@@ -363,16 +364,24 @@ export function wholePostParser(fallback: RevisionParser, authorize: (message: R
       }
       const prepared = prepareWholePost(message);
       if (prepared.input > maxInput) return { status: 'retry', reason: 'parser-degraded' };
+      let attempt: ReturnType<OpenAiCosts['begin']> | undefined;
+      let response: ChatCompletion | undefined;
+      let outcome: 'ok' | 'invalid' | 'failed' = 'failed';
       try {
         context.signal.throwIfAborted();
-        const response = await transport(prepared.request, context.signal);
+        attempt = costs?.begin();
+        response = await transport(prepared.request, context.signal);
         context.signal.throwIfAborted();
+        outcome = 'invalid';
         const { candidates, rejected } = decodeWholePost(message, prepared, response);
+        if (!rejected) outcome = 'ok';
         if (!candidates.length && rejected) return { status: 'retry', reason: 'parser-degraded' };
         return { status: 'result', result: { revision: message.revision, parserVersion: WHOLE_POST_VERSION,
           candidates, ...(rejected ? { status: 'partial', issues: ['whole-post-invalid-offer'] } : { status: 'success' }) } };
       } catch {
         return { status: 'retry', reason: context.signal.aborted ? 'timeout' : 'provider' };
+      } finally {
+        if (attempt !== undefined) costs?.finish(attempt, outcome, response?.usage);
       }
     },
   };

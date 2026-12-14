@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Composer, GrammyError, type Bot, type Context } from 'grammy';
+import type { OpenAiCosts } from '../reports/openAiCosts';
 import { BOT_COMMANDS, setupCommands } from '../bot/commands';
 import type { JsonConfig } from '../config';
 import { tezDiagnosticCode } from '../domain/profile';
@@ -56,6 +57,7 @@ export interface TravelHostConfig {
 
 export interface TravelHostOptions<Client extends TelegramSourceClient>
   extends Omit<TravelLifecycleOptions<Client>, 'dependencies' | 'channels' | 'startupChannels' | 'botAttachment'> {
+  openAiCosts?: OpenAiCosts;
   config: TravelHostConfig;
   parsing: Pick<TravelPipelineDependencies, 'parser' | 'authorizeStructured' | 'verifyCanonicalIdentity'>;
   matching: Omit<MatchingDependencies, 'clock'>;
@@ -169,7 +171,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
   }
 
   const attachment = createBotRuntimeAttachment(bot, {
-    authorization, clock, pipeline: options.pipeline, runInteractive, reportDatabasePath: databasePath,
+    authorization, clock, pipeline: options.pipeline, runInteractive, reportDatabasePath: databasePath, openAiCosts: options.openAiCosts,
     local: {
       ...manual, llm,
       async diagnostics(): Promise<string> {
@@ -339,8 +341,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
       await bot.init(pollAbort.signal as unknown as Parameters<Bot<C>['init']>[0]);
       if (config.commands && !stopping) {
         await withRequestDeadline(1_000, pollAbort.signal as unknown as BotSignal, signal =>
-          bot.api.setMyCommands([...BOT_COMMANDS, { command: 'travel', description: 'Профили, источники и предложения' },
-            { command: 'reports', description: 'Отчёты о поездках' }],
+          bot.api.setMyCommands([...BOT_COMMANDS],
             {}, signal)).catch(() => {});
       }
       if (stopping) return;

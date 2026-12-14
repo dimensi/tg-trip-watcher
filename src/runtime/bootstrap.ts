@@ -27,6 +27,7 @@ export interface TravelBootstrapOptions {
     /** Verify the allowlisted public revision, exact masked input and exact provider schema. */
     approveA(request: TravelProviderParseRequest): boolean;
   };
+  openAiCosts?: HostOptions['openAiCosts'];
   primaryParser?: (fallback: RevisionParser) => RevisionParser;
   matching: HostOptions['matching'];
   itinerary: HostOptions['itinerary'];
@@ -111,7 +112,7 @@ export async function runTravelRuntime(options: TravelBootstrapOptions, transpor
       },
     };
     host = createTelegramTravelHost(bot, {
-      databasePath,
+      databasePath, openAiCosts: options.openAiCosts,
       source: { initialLookbackIds: 100 },
       parsing: {
         parser: options.primaryParser?.(fallback) ?? fallback,

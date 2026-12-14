@@ -4,6 +4,7 @@ import type { BotOwnerAccess } from './access';
 import type { TravelStore } from '../storage';
 import { families, filters, initialReport, projectReport, reportProfiles, reportText,
   type ReportFamily, type ReportFilter, type ReportSelection } from '../reports/projection';
+import type { OpenAiCosts } from '../reports/openAiCosts';
 import type { renderReport } from '../reports/render';
 import type { Cadence, ReportOutcome, ReportSchedule } from '../reports/schedule';
 
@@ -29,6 +30,8 @@ export interface ReportsOptions<C extends Context> {
   store: TravelStore;
   api: Api;
   schedule?: ReportSchedule;
+  costSchedule?: ReportSchedule;
+  costs?: OpenAiCosts;
   renderer?: Renderer;
   clock?: () => number;
   globalIntervalMs: number;
@@ -37,7 +40,7 @@ export interface ReportsOptions<C extends Context> {
 }
 
 export function registerReports<C extends Context>(host: Composer<C>, options: ReportsOptions<C>) {
-  const { store, schedule, api, access, clock = Date.now } = options;
+  const { store, schedule, costSchedule, costs, api, access, clock = Date.now } = options;
   const renderer: Renderer = options.renderer ?? (async (view, scope) => (await import('../reports/render')).renderReport(view, scope));
   let state: ReportState | undefined;
   let generation = 0;
@@ -175,6 +178,10 @@ export function registerReports<C extends Context>(host: Composer<C>, options: R
     }
   }
   host.command('reports', open);
+  host.command('costs', async ctx => {
+    if (actor() === null) return;
+    await ctx.reply(costs?.summary(clock()) ?? 'Учёт расходов OpenAI в этом режиме недоступен.');
+  });
   host.on('callback_query:data', async (ctx, next) => {
     const { data, from, message } = ctx.callbackQuery;
     if (!data.startsWith(prefix)) return next();
@@ -225,38 +232,55 @@ export function registerReports<C extends Context>(host: Composer<C>, options: R
     }
   });
 
+  async function sendScheduled(owner: number, target: ReportSchedule,
+    claim: NonNullable<ReturnType<ReportSchedule['claim']>>, text: string,
+    photo?: { buffer: Buffer; caption: string }) {
+    let outcome: ReportOutcome;
+    try {
+      const receipt = photo
+        ? await api.sendPhoto(owner, new InputFile(photo.buffer, 'report.png'), { caption: photo.caption }, signal())
+        : await api.sendMessage(owner, text, undefined, signal());
+      outcome = receipt.chat.id === owner && receipt.chat.type === 'private'
+        && Number.isSafeInteger(receipt.message_id) && receipt.message_id > 0
+        ? { state: 'sent', messageId: receipt.message_id } : { state: 'ambiguous' };
+    } catch (error) {
+      outcome = photo && error instanceof GrammyError && [400, 413].includes(error.error_code)
+        ? { state: 'photo-rejected' } : error instanceof GrammyError && error.error_code === 429
+        ? { state: 'retry', until: clock() + Math.max(1, error.parameters.retry_after ?? 5) * 1000 }
+        : { state: error instanceof GrammyError && error.error_code >= 400 && error.error_code < 500 ? 'failed' : 'ambiguous' };
+    }
+    target.finish(claim, outcome);
+  }
+
   async function tick() {
-    if (!schedule || clock() < nextPoll) return;
+    if (clock() < nextPoll) return;
     nextPoll = clock() + 5_000;
     const owner = actor();
     if (owner === null) return;
     const ownerId = String(owner);
     const epoch = generation;
+    const begin = (target: ReportSchedule, claim: NonNullable<ReturnType<ReportSchedule['claim']>>) =>
+      generation === epoch && actor() === owner && target.begin(claim, clock(), options.globalIntervalMs, options.recipientIntervalMs);
+    if (costSchedule && costs && clock() >= costs.firstMorning) {
+      costSchedule.enableCosts(ownerId, costs.firstMorning);
+      const claim = costSchedule.claim(ownerId, ownerId, 'daily', clock());
+      if (claim) {
+        const text = costs.daily(claim.slot);
+        if (begin(costSchedule, claim)) await sendScheduled(owner, costSchedule, claim, text);
+        else costSchedule.abandon(claim, clock());
+      }
+    }
+    if (!schedule) return;
     for (const cadence of ['daily', 'weekly'] as const) {
       if (generation !== epoch || actor() !== owner) return;
       const claim = schedule.claim(ownerId, ownerId, cadence, clock());
       if (!claim) continue;
       const data = await prepare(ownerId, { ...initialReport, family: cadence, filter: claim.filter, profileId: claim.profileId }, claim.textOnly);
-      if (generation !== epoch || actor() !== owner || data.profileGeneration !== store.getProfileGeneration(ownerId) ||
-        !schedule.begin(claim, clock(), options.globalIntervalMs, options.recipientIntervalMs)) {
+      if (data.profileGeneration !== store.getProfileGeneration(ownerId) || !begin(schedule, claim)) {
         schedule.abandon(claim, clock());
         continue;
       }
-      let outcome: ReportOutcome;
-      try {
-        const receipt = data.buffer
-          ? await api.sendPhoto(owner, new InputFile(data.buffer, 'report.png'), { caption: data.caption }, signal())
-          : await api.sendMessage(owner, data.text, undefined, signal());
-        outcome = receipt.chat.id === owner && receipt.chat.type === 'private'
-          && Number.isSafeInteger(receipt.message_id) && receipt.message_id > 0
-          ? { state: 'sent', messageId: receipt.message_id } : { state: 'ambiguous' };
-      } catch (error) {
-        outcome = data.buffer && error instanceof GrammyError && [400, 413].includes(error.error_code)
-          ? { state: 'photo-rejected' } : error instanceof GrammyError && error.error_code === 429
-          ? { state: 'retry', until: clock() + Math.max(1, error.parameters.retry_after ?? 5) * 1000 }
-          : { state: error instanceof GrammyError && error.error_code >= 400 && error.error_code < 500 ? 'failed' : 'ambiguous' };
-      }
-      schedule.finish(claim, outcome);
+      await sendScheduled(owner, schedule, claim, data.text, data.buffer ? { buffer: data.buffer, caption: data.caption } : undefined);
     }
   }
 

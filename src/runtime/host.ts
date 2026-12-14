@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Composer, GrammyError, type Bot, type Context } from 'grammy';
+import type { SearchAi } from './searchAi';
+import type { MiniAppConfig } from './miniApp';
 import type { OpenAiCosts } from '../reports/openAiCosts';
 import { BOT_COMMANDS, setupCommands } from '../bot/commands';
 import type { JsonConfig } from '../config';
@@ -58,6 +60,8 @@ export interface TravelHostConfig {
 export interface TravelHostOptions<Client extends TelegramSourceClient>
   extends Omit<TravelLifecycleOptions<Client>, 'dependencies' | 'channels' | 'startupChannels' | 'botAttachment'> {
   openAiCosts?: OpenAiCosts;
+  searchAi?: SearchAi;
+  miniApp?: MiniAppConfig;
   config: TravelHostConfig;
   parsing: Pick<TravelPipelineDependencies, 'parser' | 'authorizeStructured' | 'verifyCanonicalIdentity'>;
   matching: Omit<MatchingDependencies, 'clock'>;
@@ -172,6 +176,12 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
 
   const attachment = createBotRuntimeAttachment(bot, {
     authorization, clock, pipeline: options.pipeline, runInteractive, reportDatabasePath: databasePath, openAiCosts: options.openAiCosts,
+    searchAi: options.searchAi, miniApp: options.miniApp, monitoring: (): boolean => lifecycle.health().source.monitoring,
+    monitoringText: (): string => {
+      const source = lifecycle.health().source;
+      return source.monitoring ? '✅ Мониторинг запущен.' : source.attached ? 'Telegram подключён.'
+        : 'Мониторинг пока не запущен. Подключите Telegram локально командой npm run login.';
+    },
     local: {
       ...manual, llm,
       async diagnostics(): Promise<string> {
@@ -238,9 +248,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
     if (privateOwner() !== chatId) return;
     await lifecycle.refreshSession();
     if (privateOwner() === chatId && !stopping) {
-      const source = lifecycle.health().source;
-      await ctx.reply(source.monitoring ? '✅ Мониторинг запущен.'
-        : source.attached ? 'Telegram подключён.' : 'Подключите Telegram локально командой npm run login, затем отправьте /start.');
+      await attachment.openHome(ctx);
     }
   });
   commands.command('reload', async ctx => {

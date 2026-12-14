@@ -30,3 +30,27 @@ only the full SHA tag. It leaves `latest` and the main deployment flow untouched
    Keep runtime credentials in the deployment environment.
 
 [Coolify Docker Image documentation](https://coolify.io/docs/applications/deployments/docker-image)
+
+## Optional private Mini App
+
+Set `TRIP_MINI_APP_URL` to the LAN HTTPS origin and `TRIP_MINI_APP_PORT` to
+the application's internal HTTP port (default `3000`). Route to that port
+through Coolify. Leave host port mappings empty. The app serves static assets
+and owner-only data from the existing bot process. It checks the Telegram
+signature and saved private-chat binding on every API request.
+
+On the first rollout, leave `TRIP_MINI_APP_MENU` unset. From the intended
+Telegram device's network, verify TLS and confirm the landing page loads. A
+request without Telegram credentials to `/api/home` must return `401`. Then
+set `TRIP_MINI_APP_MENU=1` and replace the container with the same tested
+image. Verify the private chat menu button through the Bot API. Telegram
+devices need access to the LAN origin. To remove a previously installed
+Telegram chat menu button when disabling the app, restore that chat's
+`default` menu through the Bot API before removing the route.
+
+Search keywords and their skipped-post counter are stored in
+`search-assistant.sqlite` in the existing data volume. Daily report schedules,
+profile settings, and the separate OpenAI usage ledger stay in the same
+backup boundary. Automatic keyword generation passes only recognized
+destination codes to the configured OpenAI model. Description-based drafts
+require owner consent before sending text to OpenAI.

@@ -11,6 +11,10 @@ import { resolveTravelPipelineOptions, type TravelPipelineOptions } from '../ser
 import type { TravelStore } from '../storage';
 import { createSQLiteBotPorts, offerCardInput, type BotRuntimePorts } from './botPorts';
 
+import { destinationsOf, trustedDestinations, type SearchAi } from './searchAi';
+import { startMiniApp, type MiniAppConfig } from './miniApp';
+import { initialReport, projectReport, reportText } from '../reports/projection';
+
 export { createSQLiteBotPorts } from './botPorts';
 export type { BotRuntimePorts } from './botPorts';
 
@@ -21,6 +25,10 @@ export interface BotRuntimeAttachmentOptions {
   clock?: () => number;
   reportDatabasePath?: string;
   openAiCosts?: OpenAiCosts;
+  searchAi?: SearchAi;
+  miniApp?: MiniAppConfig;
+  monitoring?: () => boolean;
+  monitoringText?: () => string;
   reportRenderer?: ReportsOptions<Context>['renderer'];
   runInteractive?: (handle: (pass: () => Promise<void>) => Promise<void>, next: () => Promise<void>) => Promise<void>;
 }
@@ -55,6 +63,14 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
   let reports: ReturnType<typeof registerReports<C>> | undefined;
   let schedule: ReportSchedule | undefined;
   let costSchedule: ReportSchedule | undefined;
+  let app: ReturnType<typeof startMiniApp> | undefined;
+  let menuOwner: number | undefined;
+  const { miniApp, searchAi } = options;
+  const monitoring = options.monitoring ?? (() => false);
+  const bound = (actor: { ownerUserId: number; chatId: number }) =>
+    storage?.hasRecipientBinding(String(actor.ownerUserId),String(actor.chatId)) === true;
+  const costs = () => options.openAiCosts?.summary(clock()) ?? 'Учёт расходов OpenAI недоступен.';
+
   const recipientActor = ({ chatId }: { chatId: string }) => {
     const owner = authorization.ownerUserId();
     return owner !== null && Number.isSafeInteger(owner) && owner > 0 && owner === authorization.configuredChatId()
@@ -107,9 +123,28 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
       if (options.reportDatabasePath && options.openAiCosts) costSchedule = openReportSchedule(options.reportDatabasePath, true);
       reports = registerReports(host, { access, store: instance, api: bot.api, clock, schedule, costSchedule, costs: options.openAiCosts,
         renderer: options.reportRenderer, ...resolveTravelPipelineOptions(pipeline),
+        skipped: searchAi?.skipped,
         menu: async ctx => { await ux?.open(ctx); },
       });
-      const registered = registerBotUx(host, ports, reports.open);
+      const activeCount = ({ ownerUserId }: { ownerUserId: number }) => instance.listProfiles(String(ownerUserId))
+        .filter(({data}) => data.kind === 'legacy' ? data.notifications === 'instant' :
+          data.preferences?.enabled !== false && data.profile.notifications.mode.kind !== 'off').length;
+      const registered = registerBotUx(host, ports, reports.open, options.monitoring && {
+        monitoring, monitoringText: options.monitoringText, activeCount, searchAi, costs, webApp: miniApp?.menu ? miniApp.url : undefined,
+      });
+      searchAi?.setActive(() => {
+        const owner = access.ownerUserId();
+        if (owner === null || !recipientActor({chatId:String(owner)}) || !bound({ownerUserId:owner,chatId:owner})) return [];
+        return instance.listProfiles(String(owner)).flatMap(({ profileId, data }) => {
+          const destinations = data.kind === 'native' ? (data.preferences?.enabled !== false &&
+            data.profile.notifications.mode.kind !== 'off' ? destinationsOf(data.profile) : null)
+            : data.notifications === 'instant' ? trustedDestinations(data.filters.arrivalCities ?? []) : null;
+          return destinations === null ? [] : [{ owner:String(owner), id:profileId,destinations }];
+        });
+      });
+      if (miniApp) app = startMiniApp(miniApp,{ports, token:bot.token, bound, monitoring, clock, costs, searchAi, activeCount,
+        report: ({ownerUserId}) => reportText(projectReport(instance,String(ownerUserId),initialReport,clock()),12_000),
+      });
       host.command('travel', (ctx) => registered.open(ctx));
       const middleware = host.middleware();
       bot.use((ctx, next) => {
@@ -121,10 +156,26 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
       storage = instance;
       return registered;
     },
-    tickReports: async () => { await reports?.tick(); },
+    openHome: async (ctx: C) => { await ux?.open(ctx); },
+    tickReports: async () => {
+      await reports?.tick();
+      if (miniApp?.menu && app) {
+        await app.ready;
+        const owner = authorization.ownerUserId();
+        if (owner !== null && owner !== menuOwner && recipientActor({chatId:String(owner)}) &&
+          bound({ownerUserId:owner,chatId:owner})) {
+          await bot.api.setChatMenuButton({chat_id:owner,menu_button:{type:'web_app',text:'Поездки',web_app:{url:miniApp.url}}});
+          menuOwner = owner;
+        }
+      }
+      await searchAi?.sync();
+    },
     invalidateReports: () => reports?.invalidate(),
     detach(): void { storage = undefined; reports?.detach(); },
-    closeReports(): void { schedule?.close(); schedule = undefined; costSchedule?.close(); costSchedule = undefined; },
+    closeReports(): void | Promise<void> {
+      schedule?.close(); schedule = undefined; costSchedule?.close(); costSchedule = undefined;
+      return app?.close();
+    },
   };
 }
 

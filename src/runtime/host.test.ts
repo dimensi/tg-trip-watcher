@@ -183,6 +183,7 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   await until(() => instance.host.health().source.checkpointed);
   assert.ok(handlers.size);
   await instance.command('/travel');
+  await instance.press('Настройки');
   await instance.press('Источники');
   await instance.press('Добавить источник');
   await instance.reply('@catalog_channel');

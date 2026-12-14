@@ -192,7 +192,7 @@ test('local readiness, owner-only /start, saved session activation and signal-dr
 
   f.saveSession();
   await f.sendStart(owner);
-  assert.equal(f.replies.at(-1)!.text, 'Telegram подключён.');
+  assert.match(f.replies.at(-1)!.text, /Активные поиски:/);
   assert.equal(f.authorize.mock.callCount(), 1);
 
   process.emit('SIGTERM');

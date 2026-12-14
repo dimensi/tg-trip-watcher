@@ -32,6 +32,7 @@ export interface ReportsOptions<C extends Context> {
   schedule?: ReportSchedule;
   costSchedule?: ReportSchedule;
   costs?: OpenAiCosts;
+  skipped?: () => number;
   renderer?: Renderer;
   clock?: () => number;
   globalIntervalMs: number;
@@ -180,7 +181,8 @@ export function registerReports<C extends Context>(host: Composer<C>, options: R
   host.command('reports', open);
   host.command('costs', async ctx => {
     if (actor() === null) return;
-    await ctx.reply(costs?.summary(clock()) ?? 'Учёт расходов OpenAI в этом режиме недоступен.');
+    await ctx.reply((costs?.summary(clock()) ?? 'Учёт расходов OpenAI в этом режиме недоступен.')
+      + (options.skipped ? '\nПропущено по географическим ключевым словам: ' + options.skipped() : ''));
   });
   host.on('callback_query:data', async (ctx, next) => {
     const { data, from, message } = ctx.callbackQuery;

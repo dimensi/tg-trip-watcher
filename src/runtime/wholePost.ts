@@ -354,12 +354,14 @@ function groundPrice(message: RawSourceMessage, locator: EvidenceLocator, price:
 }
 
 export function wholePostParser(fallback: RevisionParser, authorize: (message: RawSourceMessage) => boolean,
-  transport: Transport, costs?: Pick<OpenAiCosts, 'begin' | 'finish'>): RevisionParser {
+  transport: Transport, costs?: Pick<OpenAiCosts, 'begin' | 'finish'>, skip?: { test(text: string): boolean; local: RevisionParser }): RevisionParser {
   return {
     version: WHOLE_POST_VERSION,
     async parse(message, context) {
-      if (!authorize(message)) {
-        const parsed = await fallback.parse(message, context);
+      const approved = authorize(message);
+      const local = approved && !context.signal.aborted && skip?.test([message.text, message.caption].filter(Boolean).join('\n'));
+      if (!approved || local) {
+        const parsed = await (local && skip ? skip.local : fallback).parse(message, context);
         return parsed.status === 'result' ? { ...parsed, result: { ...parsed.result, parserVersion: WHOLE_POST_VERSION } } : parsed;
       }
       const prepared = prepareWholePost(message);

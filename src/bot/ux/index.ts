@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Composer, type Context, type InlineKeyboard } from 'grammy';
 import { safeUserFacingUrl, telegramNoPreview } from '../../security/telegram';
 import { botUxCallbackPrefix, buildBotUxCallbackData, buildBotUxKeyboard, parseBotUxCallbackData, type BotUxButton } from './callbacks';
+import { destinationsOf, type SearchAi, type SearchDraftChoice } from '../../runtime/searchAi';
 import { interpretSearch } from './natural';
 import type {
   BotUxActor, BotUxMutation, BotUxPorts, ManualImport, OfferAction, OfferActionCallbacks, OfferCard,
@@ -36,6 +37,7 @@ interface Prompt<C extends Context> {
   readonly accept: TextAction<C>;
   readonly cancel: Action<C>;
   readonly acceptCaption: boolean;
+  readonly plain: boolean;
 }
 
 interface Controls<C extends Context> {
@@ -99,7 +101,16 @@ function currentDate(date: number, maxAge: number): boolean {
   return age >= -timeSkew && age <= maxAge + timeSkew;
 }
 
-export function createBotUx<Projection, C extends Context = Context>(ports: BotUxPorts<Projection>, openReports?: (ctx: C) => Promise<void>): BotUx<C> {
+interface TravelHome {
+  monitoring(): boolean;
+  monitoringText?(): string;
+  activeCount?(actor: BotUxActor): number;
+  costs(): string;
+  searchAi?: SearchAi;
+  webApp?: string;
+}
+
+export function createBotUx<Projection, C extends Context = Context>(ports: BotUxPorts<Projection>, openReports?: (ctx: C) => Promise<void>, travel?: TravelHome): BotUx<C> {
   const composer = new Composer<C>();
   const groups = new Set<Controls<C>>();
   const tokens = new Map<string, Controls<C>>();
@@ -188,7 +199,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     delete session.prompt;
   }
 
-  async function screen(ctx: C, actor: BotUxActor, text: string, rows: Rows<C>): Promise<void> {
+  async function screen(ctx: C, actor: BotUxActor, text: string, rows: Rows<C>, webApp?: string): Promise<void> {
     if (!authorized(actor)) return;
     const session = sessionFor(actor);
     clear(session);
@@ -200,6 +211,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     }
     if (!authorized(actor)) return;
     const { keyboard, group } = controls(actor, rows, 'screen');
+    if (webApp) keyboard.row().webApp('Открыть приложение',webApp);
     try {
       const sent = await ctx.reply(last, { ...telegramNoPreview, reply_markup: keyboard });
       group.messageId = sent.message_id;
@@ -212,15 +224,16 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
 
   async function prompt(
     ctx: C, actor: BotUxActor, text: string, accept: TextAction<C>, cancel: Action<C> = menu,
-    acceptCaption = false,
+    acceptCaption = false, plain = false,
   ): Promise<void> {
     if (!authorized(actor)) return;
     const session = sessionFor(actor);
     clear(session);
-    const sent = await ctx.reply(text + '\n\nОтветьте на это сообщение. Для отмены напишите «отмена».', {
-      ...telegramNoPreview, reply_markup: { force_reply: true },
+    const suffix = plain ? '\n\nОтправьте текст. Для отмены напишите «отмена».' : '\n\nОтветьте на это сообщение. Для отмены напишите «отмена».';
+    const sent = await ctx.reply(text + suffix, {
+      ...telegramNoPreview, reply_markup: plain ? undefined : { force_reply: true },
     });
-    session.prompt = { messageId: sent.message_id, timestamp: sent.date, accept, cancel, acceptCaption };
+    session.prompt = { messageId: sent.message_id, timestamp: sent.date, accept, cancel, acceptCaption, plain };
   }
 
   const menuButton: Button<C> = ['Меню', menu];
@@ -228,6 +241,16 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
   const sourceButton: Button<C> = ['К источникам', (ctx, actor) => sources(ctx, actor)];
 
   async function menu(ctx: C, actor: BotUxActor): Promise<void> {
+    if (travel) {
+      const count = travel.activeCount?.(actor) ?? (await ports.profiles.list(actor,{limit:100})).items
+        .filter(item => item.enabled && item.profile.notifications.mode.kind !== 'off').length;
+      const status = travel.monitoringText?.() ?? (travel.monitoring() ? '✅ Мониторинг запущен.' : 'Мониторинг пока не запущен.');
+      return screen(ctx,actor,status + '\nАктивные поиски: ' + count,[
+        [['Создать поиск', createSearch], ['Мои поиски', profiles]],
+        [['Лучшие предложения', (c,a) => offerList(c,a,'best')], ['Избранное', (c,a) => offerList(c,a,'favorites')]],
+        [['Настройки', settings], ...(openReports ? [['Отчёты',openReports] as Button<C>] : [])],
+      ],travel.webApp);
+    }
     await screen(ctx, actor, 'Поиск поездок', [
       [['Профили', (c, a) => profiles(c, a)], ['Поиск своими словами', naturalSearch]],
       [['Источники', (c, a) => sources(c, a)], ['Добавить объявление', manualImport]],
@@ -235,6 +258,56 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
       ...(openReports ? [[['Отчёты', openReports] as Button<C>]] : []),
       [['Диагностика', async (c, a) => screen(c, a, shortened(await ports.diagnostics(a), 6500), [[menuButton]])]],
     ]);
+  }
+
+  async function settings(ctx: C, actor: BotUxActor) {
+    await screen(ctx,actor,'Настройки поездок',[
+      [['Источники',sources],['Поиски, уведомления и ключевые слова',profiles]],
+      [['Расходы', (c,a) => screen(c,a,(travel?.costs() ?? '') + (travel?.searchAi ? '\nПропущено по ключевым словам: ' + travel.searchAi.skipped() : ''),[[menuButton]])]],
+      [['Добавить объявление',manualImport],['Сравнение',compare]],
+      [['Диагностика',async (c,a) => screen(c,a,await ports.diagnostics(a),[[menuButton]])]],[menuButton],
+    ]);
+  }
+
+  async function createSearch(ctx: C, actor: BotUxActor) {
+    const ai = travel?.searchAi;
+    await screen(ctx,actor,'Как создать поиск?',[
+      [['Ввести параметры вручную',(c,a) => editor(c,a,newProfile())]],
+      ...(ai ? [[['Описать своими словами', async (c,a) => screen(c,a,
+        'Чтобы подготовить черновик, OpenAI получит ваше описание. Не указывайте имена, контакты и другие личные сведения. Дату рождения можно внести вручную после черновика.',
+        [[['Согласен, продолжить',(next,who) => prompt(next,who,'Опишите маршрут, даты и состав поездки.',async (message, selected, text) => {
+          try {
+            const choices = await ai.draft(text);
+            if (!choices.length) return screen(message,selected,'Не удалось выделить параметры поиска.',[[['Повторить',createSearch]],[menuButton]]);
+            await screen(message,selected,'Выберите состав поездки. Затем можно изменить параметры.',choices.map(choice => {
+              const { adults, children } = choice.draft.pendingParty!;
+              return [[adults + ' взр., ' + children + ' дет., номеров: ' + choice.rooms,
+                (cc,aa) => draftTravelers(cc,aa,choice)]];
+            }));
+          } catch { await screen(message,selected,'Черновик сейчас недоступен.',[[['Повторить',createSearch]],[menuButton]]); }
+        },menu,false,true)]],[menuButton]])] as Button<C>]] : []),
+      [menuButton],
+    ]);
+  }
+
+  async function draftTravelers(ctx: C, actor: BotUxActor, choice: SearchDraftChoice): Promise<void> {
+    const { adults, children } = choice.draft.pendingParty!;
+    await prompt(ctx,actor,'Введите возраст или дату рождения для ' + adults + ' взрослых и ' + children +
+      ' детей. Взрослых и детей разделите знаком |, значения разделяйте запятыми.' +
+      (choice.childDob ? ' Ранее указанная дата рождения первого ребёнка подставится при вводе «*».' : ''),
+    async (c,a,text) => {
+      try {
+        const roster = (choice.childDob ? text.replace('*',choice.childDob) : text)
+          .replace(/(?<![\d@-])\b\d{1,3}\b(?![\d@-])/g, years => years + '@' + new Date().toISOString().slice(0,10));
+        let next = setProfileField(choice.draft,'party',roster);
+        if (choice.rooms > 1) {
+          const assignments = next.value.profile.travelers.map((_, index) => String(index < adults
+            ? Math.floor(index * choice.rooms / adults) + 1 : 1));
+          next = setProfileField(next,'rooms',assignments.join(','));
+        }
+        await editor(c,a,next);
+      } catch { await draftTravelers(c,a,choice); }
+    },menu,false,true);
   }
 
   function navigation<T>(page: Page<T>, request: PageRequest, load: (cursor?: string) => Action<C>): Rows<C> {
@@ -252,7 +325,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const requestId = randomUUID();
     const change = structuredClone(mutation);
     await screen(ctx, actor, description, [
-      [['Подтвердить', async (c, a) => {
+      [[travel && mutation.kind === 'save-profile' ? 'Подтвердить и начать поиск' : 'Подтвердить', async (c, a) => {
         if (!authorized(a)) return;
         const result = await ports.mutate(a, change, requestId);
         const status = result.status === 'applied' ? (result.message ? shortened(result.message, 1200) : 'Готово.')
@@ -280,11 +353,31 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     if (!saved) return screen(ctx, actor, 'Профиль уже недоступен.', [[profilesButton, menuButton]]);
     const draft = editProfile(saved, false);
     await screen(ctx, actor, shortened(describeProfile(draft), 6500), [
-      [['Изменить', (c, a) => editor(c, a, draft)], ['Копировать', (c, a) => editor(c, a, editProfile(saved, true))]],
+      [[travel ? 'Изменить параметры' : 'Изменить', (c, a) => editor(c, a, draft)], ['Копировать', (c, a) => editor(c, a, editProfile(saved, true))]],
       [[saved.enabled ? 'Выключить' : 'Включить', (c, a) => profilePreview(c, a, {
         ...draft, value: { ...draft.value, enabled: !saved.enabled },
       })]],
+      ...(travel?.searchAi ? [[['Ключевые слова',(c,a) => keywords(c,a,saved.profile.id)] as Button<C>]] : []),
       [profilesButton, menuButton],
+    ]);
+  }
+
+  async function keywords(ctx: C, actor: BotUxActor, id: string) {
+    const ai = travel?.searchAi;
+    const saved = await ports.profiles.get(actor,id);
+    if (!ai || !saved) return profiles(ctx,actor);
+    const owner = String(actor.ownerUserId), destinations = destinationsOf(saved.profile);
+    const words = ai.get(owner,id,destinations);
+    await screen(ctx,actor,words.length ? words.join(', ') : 'Ключевых слов пока нет. Объявления проходят без этого фильтра.',[
+      [['Сгенерировать', async (c,a) => {
+        const generated = await ai.generate(destinations,true);
+        if (generated.length) ai.set(owner,id,destinations,generated);
+        await keywords(c,a,id);
+      }],['Изменить',(c,a) => prompt(c,a,'Введите слова через запятую или «-», чтобы отключить фильтр.',async (cc,aa,text) => {
+        ai.set(owner,id,destinations,text === '-' ? [] : text.split(','));
+        await keywords(cc,aa,id);
+      })]],
+      [profilesButton,menuButton],
     ]);
   }
 
@@ -590,15 +683,16 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const input = fromCaption ? message.caption : message.text;
     if (typeof input !== 'string' || /^\s*\/\w/u.test(input)) return next();
     const target = message.reply_to_message;
-    if (!target || target.from?.id !== ctx.me.id || target.from.is_bot !== true
-        || target.chat?.type !== 'private' || target.chat.id !== actor.chatId) return next();
+
     sweep();
     const session = sessions.get(actor.ownerUserId);
     const pending = session?.prompt;
     if (!session || !pending || (fromCaption && !pending.acceptCaption)
-        || pending.messageId !== target.message_id || pending.timestamp !== target.date
-        || !currentDate(message.date, screenLifetime) || message.date < target.date
-        || !Number.isSafeInteger(message.message_id) || message.message_id <= target.message_id) {
+        || ((!pending.plain || target) && (!target || target.from?.id !== ctx.me.id || target.from.is_bot !== true
+           || target.chat?.type !== 'private' || target.chat.id !== actor.chatId
+           || pending.messageId !== target.message_id || pending.timestamp !== target.date))
+        || !currentDate(message.date, screenLifetime) || message.date < pending.timestamp
+        || !Number.isSafeInteger(message.message_id) || message.message_id <= pending.messageId) {
       return next();
     }
     if (busy.has(actor.ownerUserId)) return;
@@ -636,6 +730,11 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
         ? { ownerUserId: callback.from.id, chatId: callback.message.chat.id } : messageActor(ctx);
       if (!actor || !authorized(actor)) return;
       sweep();
+      const previous = sessions.get(actor.ownerUserId)?.prompt;
+      if (travel && previous && !previous.plain) {
+        clear(sessionFor(actor));
+        await ctx.api.deleteMessage(actor.chatId,previous.messageId).catch(() => undefined);
+      }
       await run(ctx, actor, menu);
     },
     buildOfferKeyboard(actor, offerId) {
@@ -647,8 +746,8 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
   };
 }
 
-export function registerBotUx<Projection, C extends Context>(host: Composer<C>, ports: BotUxPorts<Projection>, openReports?: (ctx: C) => Promise<void>): BotUx<C> {
-  const ux = createBotUx<Projection, C>(ports, openReports);
+export function registerBotUx<Projection, C extends Context>(host: Composer<C>, ports: BotUxPorts<Projection>, openReports?: (ctx: C) => Promise<void>, travel?: TravelHome): BotUx<C> {
+  const ux = createBotUx<Projection, C>(ports, openReports, travel);
   host.use(ux.composer);
   return ux;
 }

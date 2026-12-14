@@ -8,3 +8,5 @@
 !assets/
 !assets/reports/
 !assets/reports/**
+!assets/mini-app/
+!assets/mini-app/**

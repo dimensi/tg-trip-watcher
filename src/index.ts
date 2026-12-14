@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { openSearchAi } from './runtime/searchAi';
+import { readMiniAppConfig } from "./runtime/miniApp";
 import { openOpenAiCosts } from './reports/openAiCosts';
 import { loadRuntimeEnv } from './config';
 import { rootLogger } from './logging/logger';
@@ -33,14 +35,15 @@ async function main() {
   if (transport) mkdirSync(data, { recursive: true });
   const usagePath = join(data, 'openai-usage.sqlite');
   const costs = transport || existsSync(usagePath) ? openOpenAiCosts(usagePath) : undefined;
+  const searchAi = transport ? openSearchAi(join(data, 'search-assistant.sqlite'), transport, costs) : undefined;
   try {
     await runTravelRuntime({
-      openAiCosts: costs,
-      primaryParser: transport && (fallback => wholePostParser(fallback, ({ revision: { post } }) =>
+      openAiCosts: costs, searchAi, miniApp: readMiniAppConfig(process.env),
+      primaryParser: transport && ((fallback, local) => wholePostParser(fallback, ({ revision: { post } }) =>
         post.source === telegramSource && channels.some(username => {
           const lease = lookup?.({ kind: 'username', value: username.toLowerCase() });
           return lease?.authorized() === true && channelPeerId(lease.peer.channelId) === post.peerId;
-        }), transport, costs)),
+        }), transport, costs, searchAi && {test:searchAi.shouldSkip,local})),
       stage1: {
         ...stage1,
         approveA: request => stage1.approveA(request) && publicPosts.approveRevision(request.revision),
@@ -57,7 +60,7 @@ async function main() {
         return runtime;
       },
     });
-  } finally { costs?.close(); }
+  } finally { await searchAi?.close(); costs?.close(); }
 }
 
 void main().catch(() => {

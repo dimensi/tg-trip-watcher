@@ -258,13 +258,14 @@ async function verify() {
   try {
     start();
     await until(() => ready(socket), 'unbound readiness');
+    for (const asset of ['index.html', 'app.js', 'style.css']) assert.ok(existsSync('/app/assets/mini-app/' + asset));
     checkLegacyHistory();
     assert.ok(seen('command-menu'));
     assert.equal(seen('connect'), false);
     command('/start', 102);
     await until(() => events.filter(event => event.type === 'poll').length >= 3, 'non-owner update');
     assert.equal(JSON.parse(readFileSync(config)).chatId, null);
-    await step('Telegram подключён', () => command('/start'));
+    await step('Активные поиски:', () => command('/start'));
     assert.equal(JSON.parse(readFileSync(config)).chatId, owner);
     assert.ok(seen('connect'));
     assert.equal(JSON.parse(rows("SELECT data FROM profiles WHERE id='legacy'")[0].data).filters.maxPrice, 80000);
@@ -272,7 +273,8 @@ async function verify() {
     assert.equal(JSON.parse(rows("SELECT data FROM profiles WHERE id='legacy'")[0].data).filters.maxPrice, 90000);
     await step('Добавлен', () => command('/addchannel @approved_trips'));
     await until(() => ready(socket), 'checkpointed Telegram source');
-    const menu = await step('Поиск поездок', () => command('/travel'));
+    const menuHome = await step('Активные поиски:', () => command('/travel'));
+    const menu = await step('Настройки поездок', () => click(menuHome, 'Настройки'));
     const firstPrompt = await step('Пришлите текст', () => click(menu, 'Добавить объявление'));
     const blocked = await step('Объявление недоступно', () => child.send({
       type: 'command', text: 'https://example.org/arbitrary', reply: firstPrompt,
@@ -289,7 +291,8 @@ async function verify() {
     assert.equal(rows('SELECT count(*) AS n FROM inbox')[0].n, 0);
     await step('Добавлен', () => command('/addchannel @approved_trips'));
     await until(() => ready(socket), 'restored Telegram channel');
-    const secondMenu = await step('Поиск поездок', () => command('/travel'));
+    const secondMenuHome = await step('Активные поиски:', () => command('/travel'));
+    const secondMenu = await step('Настройки поездок', () => click(secondMenuHome, 'Настройки'));
     const secondPrompt = await step('Пришлите текст', () => click(secondMenu, 'Добавить объявление'));
     const preview = await previewPost(secondPrompt);
     assert.equal(rows('SELECT count(*) AS n FROM inbox')[0].n, 0);
@@ -312,7 +315,8 @@ async function verify() {
     assert.equal(rows("SELECT count(*) AS n FROM delivery WHERE state='receipt'")[0].n, 1);
     checkLegacyHistory();
     assert.equal(JSON.parse(rows("SELECT data FROM profiles WHERE id='legacy'")[0].data).filters.maxPrice, 90000);
-    const pasteMenu = await step('Поиск поездок', () => command('/travel'));
+    const pasteMenuHome = await step('Активные поиски:', () => command('/travel'));
+    const pasteMenu = await step('Настройки поездок', () => click(pasteMenuHome, 'Настройки'));
     const pastePrompt = await step('Пришлите текст', () => click(pasteMenu, 'Добавить объявление'));
     const booking = 'https://reserve.example/manual';
     const paste = 'Примеры для инструкции:\n' + original + '\n\n' +

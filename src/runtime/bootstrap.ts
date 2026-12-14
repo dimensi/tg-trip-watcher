@@ -28,7 +28,9 @@ export interface TravelBootstrapOptions {
     approveA(request: TravelProviderParseRequest): boolean;
   };
   openAiCosts?: HostOptions['openAiCosts'];
-  primaryParser?: (fallback: RevisionParser) => RevisionParser;
+  searchAi?: HostOptions['searchAi'];
+  miniApp?: HostOptions['miniApp'];
+  primaryParser?: (fallback: RevisionParser, local: RevisionParser) => RevisionParser;
   matching: HostOptions['matching'];
   itinerary: HostOptions['itinerary'];
   verifyCanonicalIdentity?: HostOptions['parsing']['verifyCanonicalIdentity'];
@@ -111,11 +113,17 @@ export async function runTravelRuntime(options: TravelBootstrapOptions, transpor
         });
       },
     };
+    const local: RevisionParser = {
+      version: options.stage1.version,
+      parse: async (message, { signal }) => options.stage1.parse(message, {
+        signal, modelState: 'opt-in-required', modelPreviouslyAvailable: false,
+      }),
+    };
     host = createTelegramTravelHost(bot, {
-      databasePath, openAiCosts: options.openAiCosts,
+      databasePath, openAiCosts: options.openAiCosts, searchAi: options.searchAi, miniApp: options.miniApp,
       source: { initialLookbackIds: 100 },
       parsing: {
-        parser: options.primaryParser?.(fallback) ?? fallback,
+        parser: options.primaryParser?.(fallback, local) ?? fallback,
         verifyCanonicalIdentity: options.verifyCanonicalIdentity,
       },
       matching: options.matching,

@@ -18,6 +18,7 @@ COPY package.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/assets/reports ./assets/reports
+COPY assets/mini-app ./assets/mini-app
 RUN install -d -m 0700 -o node -g node /app/data /tmp/tg-trip-watcher
 USER node
 VOLUME ["/app/data"]

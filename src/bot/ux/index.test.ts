@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Bot } from 'grammy';
 import type { Chat, Message, Update, User } from 'grammy/types';
+import { openSearchAi } from '../../runtime/searchAi';
+import type { ChatCompletion } from 'openai/resources/chat/completions';
 import { SearchProfileSchema } from '../../domain/profile';
 import type { StructuredLlmRequest } from '../../domain/llm';
 import registerBotUx, {
@@ -36,7 +38,7 @@ type IncomingText = Message.TextMessage & { chat: NonNullable<Update['message']>
 type ReplyTarget = Message.TextMessage & { reply_to_message: undefined };
 type CallbackTarget = NonNullable<Update['callback_query']>['message'];
 
-function setup(llm?: BotUxPorts['llm']) {
+function setup(llm?: BotUxPorts['llm'], travel?: Parameters<typeof registerBotUx>[3]) {
   let sequence = 0;
   let updateId = 0;
   let configuredChat: number | null = chat.id;
@@ -141,7 +143,7 @@ function setup(llm?: BotUxPorts['llm']) {
     }
     assert.fail('Unexpected Telegram API method ' + method);
   });
-  const ux = registerBotUx(bot, ports);
+  const ux = registerBotUx(bot, ports, undefined, travel);
   bot.command('reisen', (ctx) => ux.open(ctx));
   bot.command('status', () => { legacy.push('status'); });
   bot.on('message:text', (ctx) => { legacy.push(ctx.msg.text); });
@@ -929,4 +931,42 @@ test('ambiguous roster removal requires the remaining identity and preserves tha
   assert.deepEqual(bot.profiles.get('family')?.profile.rooms, [
     { id: '1', travelerIds: ['a1'] }, { id: '2', travelerIds: ['a2', 'c2'] },
   ]);
+});
+
+test('modern home requires explicit AI consent, accepts plain text, and confirms a complete family search', async t => {
+  let calls = 0;
+  const ai = openSearchAi(':memory:',async () => {
+    calls++;
+    return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+      destinations:['TH'],origins:['LED','MOW'],year:null,minNights:12,maxNights:16,directPreferred:true,
+      parties:[{adults:2,children:1,rooms:1},{adults:4,children:1,rooms:2}],
+    })}}]} as ChatCompletion;
+  });
+  t.after(() => ai.close());
+  const bot = setup(undefined,{monitoring:()=>true,costs:()=>'',searchAi:ai});
+  await bot.message('/reisen');
+  assert.match(bot.latest().payload.text,/Мониторинг запущен/);
+  await bot.click('Создать поиск');
+  await bot.click('Описать своими словами');
+  await bot.message('Таиланд');
+  assert.equal(calls,0);
+  await bot.click('Согласен, продолжить');
+  assert.equal(bot.latest().payload.reply_markup?.force_reply,undefined);
+  await bot.message('Таиланд', {from:stranger});
+  assert.equal(calls,0);
+  await bot.message('Две недели в Таиланде из Петербурга или Москвы, на двоих с ребёнком. Дата рождения 2018-08-12.');
+  assert.equal(calls,1);
+  await bot.click('4 взр., 1 дет., номеров: 2');
+  await bot.message('32, 34, 55, 60 | *');
+  assert.match(bot.latest().payload.text,/Поиск поездки/);
+  await bot.click('Предпросмотр');
+  const token = bot.button('Подтвердить и начать поиск');
+  const target = bot.latest().message;
+  await bot.callback(token,target);
+  await bot.callback(token,target);
+  assert.equal(bot.mutations.length,1);
+  const mutation = bot.mutations[0].value;
+  assert.equal(mutation.kind,'save-profile');
+  assert.equal(mutation.value.profile.travelers.length,5);
+  assert.deepEqual(mutation.value.profile.rooms.map(room=>room.travelerIds.length),[3,2]);
 });

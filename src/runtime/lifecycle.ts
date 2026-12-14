@@ -28,7 +28,7 @@ export interface TravelLifecycleOptions<Client extends TelegramSourceClient> {
   storage?: Omit<NonNullable<RuntimeArgs[3]>, 'busyTimeoutMs'>;
   /** Attach after SQLite opens. Detach synchronously before draining or closing it, including on startup failure. */
   botAttachment?: { attach(storage: SQLiteRuntime['storage']): void; detach(): void;
-    tick?(): Promise<void>; close?(): void };
+    tick?(): Promise<void>; close?(): void | Promise<void> };
   session: TravelSession<Client>;
   channels?: readonly string[];
   /** Read the latest catalog after asynchronous startup, before acquiring a session. */
@@ -556,7 +556,7 @@ export function createTravelLifecycle<Client extends TelegramSourceClient>(optio
       await startup?.catch(() => {});
       await Promise.all([sessionDone, boot?.done, transition, stopping, inFlightTick, reportTick]);
       try {
-        options.botAttachment?.close?.();
+        await options.botAttachment?.close?.();
       } catch {
         failure('notifications');
       }

@@ -161,6 +161,42 @@ function fixture(t: TestContext, overrides: Partial<Options> = {}) {
   };
 }
 
+test('settled partial parses and isolated bad posts remain diagnostic while provider retries fail readiness', async t => {
+  const f = fixture(t);
+  const runtime = f.create({
+    operations: { required: ['db', 'queue', 'parser'] },
+    pipeline: { baseRetryMs: 20_000, maxRetryMs: 20_000 },
+    dependencies: { ...f.options.dependencies, parser: {
+      version: 'fixture-1',
+      async parse(message) {
+        switch (message.revision.post.peerId) {
+          case '1':
+            return { status: 'result', result: { ...parsed(message), status: 'partial', issues: ['fixture-partial'] } };
+          case '2':
+            return { status: 'invalid-output' };
+          default:
+            return { status: 'retry', reason: 'provider' };
+        }
+      },
+    } },
+  });
+  await runtime.start();
+  const app = runtime.application();
+  app.acceptMessage(raw('1'));
+  app.acceptMessage(raw('2'));
+  await until(() => {
+    const queue = runtime.health().pipeline?.queue;
+    return queue?.partial === 1 && queue.projectionPartial === 1 && queue.quarantined === 1;
+  });
+  assert.equal((await runtime.operations.readiness()).ready, true);
+  assert.equal(runtime.health().pipeline?.queue.terminalParseReasons?.['invalid-output'], 1);
+  app.acceptMessage(raw('3'));
+  await until(() => runtime.health().pipeline?.queue.parseRetrying === 1);
+  const readiness = await runtime.operations.readiness();
+  assert.equal(readiness.ready, false);
+  assert.equal(readiness.status.parser, 'degraded');
+});
+
 const overSocket = (socketPath: string, path: string) => new Promise<number>((resolve, reject) => {
   get({ socketPath, path, agent: false }, response => {
     response.resume();

@@ -184,12 +184,13 @@ export function createTravelLifecycle<Client extends TelegramSourceClient>(optio
     const { queue } = health;
     if (component === 'db') return 'ok';
     if (component === 'queue') {
-      return tickFailed || (queue.oldestPendingAgeMs ?? 0) >= queueMaxAgeMs || queue.projectionPartial ||
+      return tickFailed || (queue.oldestPendingAgeMs ?? 0) >= queueMaxAgeMs ||
         queue.projectionFailed || queue.evaluationErrors || queue.reconciliation ? 'degraded' : 'ok';
     }
     if (component === 'parser') {
-      return queue.parseRetrying || queue.parseExhausted || queue.partial || queue.quarantined || queue.budgetParked ||
-        health.detachedCalls.parse || Object.keys(queue.terminalParseReasons ?? {}).length ? 'degraded' : 'ok';
+      // Settled per-publication quality stays in pipeline diagnostics. Readiness
+      // reflects work that cannot currently proceed.
+      return queue.parseRetrying || queue.budgetParked || health.detachedCalls.parse ? 'degraded' : 'ok';
     }
     return queue.deliveryDead || queue.deliveryUnbound || queue.unknownAcceptance || health.detachedCalls.delivery
       ? 'degraded' : 'ok';

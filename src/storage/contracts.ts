@@ -57,8 +57,12 @@ export interface ScopedRateLimit { scope: 'global' | 'recipient'; until: number 
 
 export interface OwnerOfferQuery {
   profileId?: string;
-  order?: 'recent' | 'best';
+  order?: 'recent' | 'best' | 'cheapest';
   favoritesOnly?: boolean;
+  hiddenOnly?: boolean;
+  retainUnavailable?: boolean;
+  tripType?: 'package' | 'flight' | 'hotel';
+  observations?: { since: number; until: number; fromDeparture: string };
   history?: boolean;
   limit?: number;
   cursor?: string;
@@ -82,6 +86,9 @@ export interface OfferSelection {
 export interface OwnerOfferDetails extends OwnerOfferCard {
   selection: OfferSelection;
   matches: { match: OfferMatch; score?: DealScore; name?: string }[];
+  favorite?: boolean;
+  hidden?: boolean;
+  unavailable?: boolean;
 }
 
 export interface Publication {
@@ -118,7 +125,8 @@ export type ProfileData = { kind: 'native'; profile: SearchProfile; preferences?
 
 export type OwnerMutation =
   | { kind: 'save-profile'; profile: SearchProfile; preferences: ProfilePreferences; expectedRevision: number | null }
-  | { kind: 'offer-disposition'; selection: OfferSelection; profileId?: string; disposition: 'favorite' | 'dismiss' }
+  | { kind: 'delete-profile'; profileId: string; expectedRevision: number }
+  | { kind: 'offer-disposition'; selection: OfferSelection; profileId?: string; disposition: 'favorite' | 'unfavorite' | 'dismiss' | 'restore' }
   | { kind: 'add-source'; locator: string }
   | { kind: 'set-source-enabled'; sourceId: string; enabled: boolean; expectedRevision: number }
   | { kind: 'remove-source'; sourceId: string; expectedRevision: number }

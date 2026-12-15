@@ -205,7 +205,7 @@ export function readProductionPricing(raw: string | undefined, publicPeer?: (use
     },
     familyPricingPolicy: stableJson({
       ...Object.fromEntries([...byDigest].map(([key, rows]) => [key, digest(['strict-clauses-v4', rows])])),
-      [indicativePricingPolicyKey]: digest('scoped-clauses-v3'),
+      [indicativePricingPolicyKey]: digest('scoped-budget-review-v4'),
     }),
     readIndicative(input, storage, asOf) {
       return readIndicativeQuote(input, storage, asOf, source => byDigest.has(familyCandidateDigest(source)));

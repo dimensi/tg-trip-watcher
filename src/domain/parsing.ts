@@ -225,6 +225,10 @@ export const ParseResultSchema = z.discriminatedUnion('status', [
 });
 export type ParseResult = z.infer<typeof ParseResultSchema>;
 
+const keywordLocalSuffix = ':keyword-local';
+export const keywordLocalVersion = (version: string) => version + keywordLocalSuffix;
+export const isKeywordLocalVersion = (version: string) => version.endsWith(keywordLocalSuffix);
+
 export function candidateOfferKey({ ref, candidate }: AttributedCandidate): string {
   return candidate.identity ? sourceOfferKey(candidate.identity)
     : JSON.stringify(['revision-candidate', sourceRevisionKey(ref.revision), ref.parserVersion, ref.candidateIndex]);

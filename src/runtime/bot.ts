@@ -13,7 +13,7 @@ import { createSQLiteBotPorts, offerCardInput, type BotRuntimePorts } from './bo
 
 import { destinationsOf, type SearchAi } from './searchAi';
 import { startMiniApp, type MiniAppConfig } from './miniApp';
-import { initialReport, projectReport, reportText } from '../reports/projection';
+import { projectReport } from '../reports/projection';
 
 export { createSQLiteBotPorts } from './botPorts';
 export type { BotRuntimePorts } from './botPorts';
@@ -132,17 +132,9 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
         monitoring, monitoringText: options.monitoringText, sourceCount: options.sourceCount, searchAi, costs, webApp: miniApp?.menu ? miniApp.url : undefined,
         sourceSearchResults: options.sourceSearchResults,
       });
-      searchAi?.setActive(() => {
-        const owner = access.ownerUserId();
-        if (owner === null || !recipientActor({chatId:String(owner)}) || !bound({ownerUserId:owner,chatId:owner})) return [];
-        return instance.listProfiles(String(owner)).flatMap(({ profileId, data }) =>
-          data.preferences?.enabled === false ? [] : [{
-            owner: String(owner), id: profileId, destinations: destinationsOf(data.profile),
-            keywords: data.profile.notifications.mode.kind !== 'off',
-          }]);
-      });
       if (miniApp) app = startMiniApp(miniApp,{ports, token:bot.token, bound, monitoring, clock, costs, searchAi, sourceCount: options.sourceCount,
-        report: ({ownerUserId}) => reportText(projectReport(instance,String(ownerUserId),initialReport,clock()),12_000),
+        sourceSearchResults: options.sourceSearchResults,
+        report: ({ownerUserId},selection) => projectReport(instance,String(ownerUserId),selection,clock(),schedule?.readListingHistory),
       });
       host.command('travel', (ctx) => registered.open(ctx));
       const middleware = host.middleware();
@@ -153,6 +145,14 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
       });
       ux = registered;
       storage = instance;
+      searchAi?.setActive(() => {
+        const owner = access.ownerUserId();
+        if (owner === null || !recipientActor({chatId:String(owner)}) || !instance.hasRecipientBinding(String(owner), String(owner))) return [];
+        return instance.listProfiles(String(owner)).flatMap(({ profileId, data }) =>
+          data.preferences?.enabled === false ? [] : [{
+            owner: String(owner), id: profileId, destinations: destinationsOf(data.profile),
+          }]);
+      });
       return registered;
     },
     openHome: async (ctx: C) => { await ux?.open(ctx); },
@@ -168,6 +168,7 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
         }
       }
       await searchAi?.sync();
+      if (storage) searchAi?.replayChanged(relevant => storage?.replayKeywordSkipped(relevant));
     },
     invalidateReports: () => reports?.invalidate(),
     detach(): void { storage = undefined; reports?.detach(); },

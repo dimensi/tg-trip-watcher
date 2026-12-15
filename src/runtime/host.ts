@@ -229,6 +229,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
       close: attachment.closeReports,
       attach(db) {
         storage = db;
+        initializeOwner();
         attachment.attach(db);
       },
       detach() {

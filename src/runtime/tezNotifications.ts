@@ -1,19 +1,56 @@
-import { Composer, type Context } from 'grammy';
-import { telegramHtmlLink } from '../security/telegram';
-import type { TezQuote } from '../sources/tezQuote';
+import { Composer, GrammyError, InputFile, type Api, type Context } from 'grammy';
+import { sendTelegramOnce, type TelegramSendMethod } from '../notifier/transport';
+import { escapeHtml, telegramHtmlLink } from '../security/telegram';
+import { tezHotelUrl, tezMeal, tezPrice, tezStay, type TezQuote } from '../sources/tezQuote';
 import type { TravelStore } from '../storage';
 
 const button = (text: string, action: string, token: string) => ({ text, callback_data: `tez:${action}:${token}` });
-export const tezAlertKeyboard = (token: string) => [[button('Не интересно', 'menu', token)]];
+function tezAlertKeyboard(hotel: string, token: string, mode: 'default' | 'choose' | 'hotel' | 'tour' = 'default') {
+  const url = tezHotelUrl(hotel);
+  const open = url ? [{ text: 'Открыть отель', url }] : [];
+  if (mode === 'choose') {
+    return [[button('Этот тур', 'tour', token), button('Весь отель', 'hotel', token)], ...(open.length ? [open] : [])];
+  }
+  return [[...open, mode === 'default' ? button('Не интересно', 'menu', token) : button('Отменить', `undo-${mode}`, token)]];
+}
 export const tezPriceCaveat = (external: boolean) => external
   ? 'Не полная цена: регулярный рейс подбирается отдельно, его стоимость не подтверждена.'
   : 'Котировка пакета; параметры рейса не подтверждены.';
 
-export function tezAlertText(quote: TezQuote): string {
-  return `TEZ TOUR · Пхукет\n${telegramHtmlLink(quote.url, quote.name)}\n`
-    + `Заезд ${quote.checkIn} · ${quote.nights} ноч. · ${quote.price.amount} ${quote.price.currency}\n`
-    + `Ориентир за 2 взрослых, 1 номер. Не цена для всей семьи.\n${tezPriceCaveat(quote.external)}\n`
+export const tezTwoRoomsUnavailable = 'Расчёт на два номера недоступен.';
+
+export function tezAlertText(quote: TezQuote, rooms: number, { adults, children }: { adults: number; children: number }): string {
+  const route = [quote.origin, quote.resort ?? 'Таиланд · курорт не подтверждён'].filter(Boolean).join(' → ');
+  const accommodation = [tezMeal(quote), quote.room].filter(Boolean).join(' · ');
+  return `TEZ TOUR · ${escapeHtml(route)}\n${telegramHtmlLink(quote.url, quote.name)}\n`
+    + `Заезд ${tezStay(quote)} · ${tezPrice(quote.price)}\n${escapeHtml(accommodation)}\n`
+    + 'Ориентир за 2 взрослых, 1 номер.'
+    + (adults !== 2 || children !== 0 || rooms !== 1 ? ' Не цена для всей группы.' : '')
+    + (rooms > 1 ? ` ${tezTwoRoomsUnavailable}` : '') + `\n${tezPriceCaveat(quote.external)}\n`
     + 'Заезд — не дата вылета. Наличие и итоговую стоимость уточняйте.';
+}
+
+export async function sendTezAlert(api: Api, send: TelegramSendMethod, ownerId: string, hotel: string, text: string,
+  token: string, png: Buffer | undefined, signal: AbortSignal, now: () => Date, canFallback: () => boolean) {
+  const keyboard = tezAlertKeyboard(hotel, token);
+  const message = { text, reply_markup: { inline_keyboard: keyboard } };
+  if (png) {
+    let mediaRejected = false;
+    const result = await sendTelegramOnce(ownerId, message, async ({ chat_id, text, parse_mode }, deadline) => {
+      try {
+        const result = await api.sendPhoto(chat_id, new InputFile(png, 'tez-tour.png'),
+          { caption: text, parse_mode, reply_markup: { inline_keyboard: keyboard } },
+          deadline as unknown as Parameters<Api['sendPhoto']>[3]);
+        return { body: { ok: true, result } };
+      } catch (error) {
+        if (!(error instanceof GrammyError)) throw error;
+        mediaRejected = [400, 413, 415, 422].includes(error.error_code);
+        return { body: { ok: false, error_code: error.error_code, parameters: error.parameters } };
+      }
+    }, signal, now);
+    if (!mediaRejected || result.status !== 'terminal' || result.acceptance !== 'rejected' || !canFallback()) return result;
+  }
+  return sendTelegramOnce(ownerId, message, send, signal, now);
 }
 
 export function tezAlertCallbacks(context: () => { store: TravelStore['tez']; ownerId: string } | undefined) {
@@ -23,14 +60,13 @@ export function tezAlertCallbacks(context: () => { store: TravelStore['tez']; ow
     const [, action, token] = ctx.match;
     const undo = action.startsWith('undo-');
     const scope = action === 'menu' ? undefined : action.endsWith('hotel') ? 'hotel' : 'tour';
-    if (!state || String(ctx.from.id) !== state.ownerId || String(ctx.chat?.id) !== state.ownerId
-      || !state.store.action(state.ownerId, token, scope, undo)) {
+    const quote = state && String(ctx.from.id) === state.ownerId && String(ctx.chat?.id) === state.ownerId
+      ? state.store.action(state.ownerId, token, scope, undo) : undefined;
+    if (!quote) {
       await ctx.answerCallbackQuery('Действие недоступно.');
       return;
     }
-    const keyboard = !scope
-      ? [[button('Этот тур', 'tour', token), button('Весь отель', 'hotel', token)]]
-      : undo ? tezAlertKeyboard(token) : [[button('Отменить', `undo-${scope}`, token)]];
+    const keyboard = tezAlertKeyboard(quote.hotel, token, scope ? undo ? 'default' : scope : 'choose');
     await ctx.answerCallbackQuery(scope ? undo ? 'Снова показываем' : scope === 'hotel' ? 'Отель скрыт' : 'Тур скрыт' : {});
     await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: keyboard } });
   });

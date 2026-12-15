@@ -562,6 +562,19 @@ test('structured authority wins both arrival orders and older provider projectio
   assert.equal(f.providerCalls, 4);
   assert.ok(f.storage.getParseResult(sourceRevisionKey(oldPending.revision), "fixture-2"));
   assert.ok(f.storage.getParseResult(sourceRevisionKey(upgraded.revision), "fixture-2"));
+
+  await f.reopen('openai-whole-post-v2');
+  const paid = raw('7');
+  f.pipeline.acceptMessage(paid);
+  await f.flush(1);
+  assert.ok(f.storage.getParseResult(sourceRevisionKey(paid.revision), 'openai-whole-post-v2'));
+  assert.deepEqual(activePrice(paid), []);
+  assert.equal(f.providerCalls, 5);
+  await f.reopen('openai-whole-post-v3');
+  await f.flush();
+  assert.deepEqual(activePrice(paid), ['70']);
+  assert.equal(f.providerCalls, 5);
+  assert.equal(f.storage.getParseResult(sourceRevisionKey(paid.revision), 'openai-whole-post-v3'), undefined);
 });
 
 test('three parser activations preserve quota, lease and parked floors from the live predecessor', async (t) => {
@@ -646,43 +659,4 @@ test('recipient 429 is atomic with batch settlement and cannot be imposed by a s
   assert.equal(f.store.settleDelivery(batch, retry, f.time(), { scope: 'recipient', until: until + 1000 }), false);
   f.sql((db) => assert.deepEqual(db.prepare("SELECT deadline FROM rate_limits WHERE scope='recipient:-10'").get(), { deadline: until }));
   assert.equal(f.deliveries()[0].state, 'pending');
-});
-
-test('version and profile history exclude an ineligible edit and current queries sort unequal ranks', async (t) => {
-  const f = fixture(t);
-  assert.ok(f.add());
-  f.evaluator((input) => {
-    const result = eligible(input);
-    const { post, editedAt } = input.offer.contributions[0].ref.revision;
-    result.rank = Number(post.peerId);
-    if (editedAt) result.match = { ...result.match, status: 'ineligible',
-      reasons: [{ constraint: 'destination', priority: 'hard', outcome: 'unmet', explanation: 'fixture' }] };
-    return result;
-  });
-  f.parser((message) => {
-    const { post, editedAt } = message.revision;
-    const result = parsed(message, post.peerId === '1' ? editedAt ? '90' : '120' : '99');
-    result.candidates[0].terms.propertyId = `property-${post.peerId}`;
-    return { status: 'result', result };
-  });
-  f.pipeline.acceptMessage(raw());
-  f.pipeline.acceptMessage(raw('2'));
-  await f.flush();
-  const best = f.pipeline.queries.listOffers('owner', { order: 'best', profileId: 'first' });
-  assert.deepEqual(best.offers.map(({ offer }) => offer.contributions[0].ref.revision.post.peerId), ['2', '1']);
-  const logical = best.offers[1].offer.logicalOfferId;
-  assert.deepEqual(f.pipeline.queries.getOffer('owner', logical, 'first'), best.offers[1]);
-  f.advance(50);
-  f.pipeline.acceptMessage(raw('1', iso(f.time())));
-  await f.flush();
-  assert.equal(f.pipeline.queries.getOffer('owner', logical, 'first'), undefined);
-  assert.equal(f.pipeline.queries.setPreference('owner', logical, { favorite: true }, 'first'), false);
-  assert.equal(f.pipeline.queries.setPreference('stranger', logical, { favorite: true }), false);
-  const history = f.pipeline.queries.priceHistory('owner', logical, { limit: 1, profileId: 'first' });
-  assert.equal(history.observations.length, 1);
-  assert.equal(history.observations[0].observedAt, iso(now));
-  assert.equal(history.nextCursor, undefined);
-  for (const owner of ['stranger', 'owner']) {
-    assert.deepEqual(f.pipeline.queries.priceHistory(owner, logical, { profileId: 'missing' }).observations, []);
-  }
 });

@@ -4,8 +4,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path';
 import { z } from 'zod';
 import { SearchProfileSchema } from '../domain/profile';
+import { families, filters, initialReport, reportText, type ReportSelection } from '../reports/projection';
+import type { ReportView } from '../reports/render';
 import { searchSummary, type BotUxActor, type BotUxPorts, type OfferView } from '../bot/ux';
-import { newProfile, searchPlaces } from '../bot/ux/profile';
+import { dateWindow, newProfile, searchPlaces } from '../bot/ux/profile';
+import { summarizeTez } from '../bot/ux/sourceSummary';
 import type { MiniAppConfig } from './miniAppConfig';
 import { destinationsOf, type SearchAi } from './searchAi';
 
@@ -38,7 +41,9 @@ const input = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('save-profile'), value: z.object({ name: z.string().trim().min(1).max(80),
     enabled: z.boolean(), instantExceptionalDeals: z.boolean(), profile: SearchProfileSchema }),
     expectedRevision: z.string().max(32).nullable(), requestId: z.uuid() }),
-  z.object({ kind: z.literal('offer-disposition'), disposition: z.enum(['favorite', 'dismiss']),
+  z.object({ kind: z.literal('delete-profile'), id: z.string().max(100),
+    expectedRevision: z.string().max(32), requestId: z.uuid() }),
+  z.object({ kind: z.literal('offer-disposition'), disposition: z.enum(['favorite', 'unfavorite', 'dismiss', 'restore']),
     id: z.string().max(1024), requestId: z.uuid() }),
   z.object({ kind: z.literal('compare'), ids: z.array(z.string().max(1024)).min(2).max(4) }),
   z.object({ kind: z.literal('draft'), text: z.string().trim().min(1).max(1500) }),
@@ -58,7 +63,9 @@ async function body(req: IncomingMessage): Promise<unknown> {
 
 export function createMiniApp<P>(config: MiniAppConfig, deps: {
   ports: BotUxPorts<P>; token: string; bound(actor: BotUxActor): boolean; monitoring(): boolean;
-  sourceCount?(): number; costs(): string; report(actor: BotUxActor): string; searchAi?: SearchAi; clock(): number;
+  sourceCount?(): number; sourceSearchResults?(profileId: string): string | undefined;
+  costs(): string; report(actor: BotUxActor, selection: ReportSelection): string | ReportView;
+  searchAi?: SearchAi; clock(): number;
 }) {
   const { ports, token, bound, monitoring, searchAi, clock } = deps;
   const origin = new URL(config.url).origin;
@@ -97,6 +104,10 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
     const owner = actor(req);
     if (!owner) return json(res,401,{});
     if (req.headers.origin && req.headers.origin !== origin) return json(res,403,{});
+    if (req.method === 'GET' && url.pathname === '/api/profile') {
+      const profile = await ports.profiles.get(owner,z.string().min(1).max(100).parse(url.searchParams.get('id')));
+      return json(res,200,profile ? {revision:profile.revision} : null);
+    }
     if (req.method === 'GET' && url.pathname === '/api/home') {
       const profiles = await ports.profiles.list(owner,{limit:100});
       const sources = deps.sourceCount?.() ?? (await ports.sources.list(owner,{limit:100})).items.length;
@@ -112,23 +123,44 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
         return { total, more: !!cursor };
       };
       const [best, favorites] = await Promise.all([count('best'), count('favorites')]);
-      return json(res,200,{ monitoring: monitoring(), active: overview?.active ?? profiles.items.filter(saved => saved.enabled).length, profiles: profiles.items.map(saved => ({...saved,
+      return json(res,200,{ owner: owner.ownerUserId, monitoring: monitoring(), active: overview?.active ?? profiles.items.filter(saved => saved.enabled).length, profiles: profiles.items.map(saved => {
+        const sourceResults = deps.sourceSearchResults?.(saved.profile.id);
+        return {...saved,
         summary: searchSummary(saved.profile),
-        keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile)) ?? [] })),
+        dates: saved.profile.hard.departureDates && dateWindow(saved.profile.hard.departureDates),
+        facts: ports.profiles.facts?.(owner,saved.profile.id),
+        sourceResults, tez: summarizeTez(sourceResults),
+        keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile)) ?? [] };
+      }),
       sources, best, favorites, ai: !!searchAi, places, searchDefaults: newProfile().value });
     }
     if (req.method === 'GET' && url.pathname === '/api/offers') {
-      const view = z.enum(['recent','best','favorites','history']).parse(url.searchParams.get('view') ?? 'best');
-      const { items, nextCursor } = await ports.offers.list(owner,view,{limit:24,cursor:url.searchParams.get('cursor') ?? undefined});
+      const view = z.enum(['recent','best','cheapest','favorites','history','hidden']).parse(url.searchParams.get('view') ?? 'best');
+      const { items, nextCursor } = await ports.offers.list(owner,view,{limit:24,cursor:url.searchParams.get('cursor') ?? undefined,
+        profileId: url.searchParams.get('profile') ?? undefined});
       return json(res,200,{items:items.map(ports.offers.render),nextCursor});
     }
-    if (req.method === 'GET' && url.pathname === '/api/reports') return json(res,200,{text:deps.report(owner),costs:costs()});
+    if (req.method === 'GET' && url.pathname === '/api/reports') {
+      const selection: ReportSelection = {
+        family: z.enum(Object.keys(families) as [ReportSelection['family'], ...ReportSelection['family'][]]).parse(url.searchParams.get('family') ?? initialReport.family),
+        filter: z.enum(Object.keys(filters) as [ReportSelection['filter'], ...ReportSelection['filter'][]]).parse(url.searchParams.get('filter') ?? initialReport.filter),
+        days: z.union([z.literal(7),z.literal(30),z.literal(90)]).parse(Number(url.searchParams.get('days') ?? initialReport.days)),
+        profileId: url.searchParams.get('profile') ?? undefined,
+      };
+      const report = deps.report(owner,selection);
+      if (typeof report === 'string') return json(res,200,{text:report,costs:costs(),families,filters});
+      const { renderReport } = await import('../reports/render');
+      const image = await renderReport(report,{ownerId:String(owner.ownerUserId),filter:JSON.stringify(selection),freshness:report.freshness});
+      if (res.destroyed) return;
+      if (actor(req)?.ownerUserId !== owner.ownerUserId) return json(res,401,{});
+      return json(res,200,{text:reportText(report,12_000),image:image.toString('base64'),highlight:report.highlight,costs:costs(),families,filters});
+    }
     if (req.method !== 'POST' || url.pathname !== '/api/action') return json(res,404,{});
     if (req.headers.origin !== origin || req.headers['content-type']?.split(';')[0] !== 'application/json') return json(res,403,{});
     const action = input.parse(await body(req));
     if (actor(req)?.ownerUserId !== owner.ownerUserId) return json(res,401,{});
     if (action.kind === 'compare') return json(res,200,{text:await ports.offers.compare(owner,action.ids)});
-    if (action.kind === 'save-profile' || action.kind === 'offer-disposition') {
+    if (action.kind === 'save-profile' || action.kind === 'delete-profile' || action.kind === 'offer-disposition') {
       const { requestId, ...mutation } = action;
       const result = await ports.mutate(owner,mutation,requestId);
       return json(res,result.status === 'applied' ? 200 : 409,result);
@@ -147,7 +179,7 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
     try {
       if (action.kind === 'draft') {
         const choices = await searchAi.draft(action.text);
-        return json(res,200,{choices:choices.map(({ draft, rooms, infants }) => ({ draft, rooms, infants }))});
+        return json(res,200,{choices});
       }
       const words = await searchAi.generate(destinations,true);
       return json(res,200,{words});

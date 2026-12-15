@@ -10,15 +10,24 @@ export const OfferMatchRefSchema = z.strictObject({
   versionId: id,
 });
 
-export const IndicativeQuoteSchema = z.strictObject({
+const quoteCard = {
   quote: PriceQuoteSchema,
   validUntil: instant,
   postUrl: z.string().regex(/^https:\/\/t\.me\/c\/[1-9]\d*\/[1-9]\d*$/),
+};
+export const IndicativeQuoteSchema = z.strictObject({
+  ...quoteCard,
   childPriceUnresolved: z.boolean(),
   sourceChildPriceUnresolved: z.literal(true).optional(),
 }).refine(({ quote }) => quote.certainty === 'observed'
   && ['adult', 'person', 'pair', 'room', 'group', 'specified-party'].includes(quote.basis.kind));
 export type IndicativeQuote = z.infer<typeof IndicativeQuoteSchema>;
+
+const BudgetReviewSchema = z.strictObject({
+  ...quoteCard,
+  reason: z.enum(['unknown-price-basis', 'multi-offer-post']),
+}).refine(({ quote }) => quote.certainty === 'observed' && quote.original.kind !== 'unknown');
+export type BudgetReview = z.infer<typeof BudgetReviewSchema>;
 
 export const OfferMatchSchema = OfferMatchRefSchema.extend({
   status: z.enum(['eligible', 'ineligible', 'needs-evidence']),
@@ -30,9 +39,11 @@ export const OfferMatchSchema = OfferMatchRefSchema.extend({
   })),
   estimate: FamilyEstimateSchema,
   indicative: IndicativeQuoteSchema.optional(),
-}).refine(({ status, reasons, estimate, indicative }) => {
+  budgetReview: BudgetReviewSchema.optional(),
+}).refine(({ status, reasons, estimate, indicative, budgetReview }) => {
   const hard = reasons.filter(({ priority }) => priority === 'hard');
-  if (indicative && (status !== 'needs-evidence' || estimate.status !== 'unknown'
+  if (indicative && budgetReview || budgetReview && !hard.some(({ constraint, outcome }) => constraint === 'totalBudget' && outcome === 'unknown')) return false;
+  if ((indicative || budgetReview) && (status !== 'needs-evidence' || estimate.status !== 'unknown'
     || hard.some(({ constraint, outcome }) => outcome !== 'met'
       && (outcome !== 'unknown' || !['totalBudget', 'familySuitability'].includes(constraint))))) return false;
   if (hard.some(({ outcome }) => outcome === 'unmet')) return status === 'ineligible';

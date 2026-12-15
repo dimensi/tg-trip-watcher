@@ -60,7 +60,7 @@ export interface EvaluationInput {
   };
   /** Production-only evidence resolved against the exact SQLite snapshot before evaluation. */
   familyPricing?: Omit<import('../pricing').FamilyPricingOperand, 'profile' | 'rateDate'> | 'incompatible';
-  indicative?: import('../domain').IndicativeQuote | 'incompatible' | 'unresolved';
+  indicative?: import('../domain').IndicativeQuote | import('../domain').BudgetReview | 'incompatible' | 'unresolved';
 }
 
 export interface Evaluation {

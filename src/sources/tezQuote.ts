@@ -6,6 +6,11 @@ export interface TezQuote {
   hotel: string;
   tour: string;
   name: string;
+  resort?: string;
+  origin?: string;
+  stars?: number;
+  meal?: string;
+  room?: string;
   url: string;
   checkIn: string;
   nights: number;
@@ -14,17 +19,49 @@ export interface TezQuote {
   observedAt: string;
 }
 
+export function tezHotelUrl(hotel: string): string | undefined {
+  const id = /^tez:([1-9]\d*)$/u.exec(hotel)?.[1];
+  return id && `https://www.tez-tour.com/hotel.html?id=${id}`;
+}
+
+const checkInFormat = new Intl.DateTimeFormat('ru-RU', {
+  day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
+});
+const nightPlural = new Intl.PluralRules('ru-RU');
+
+export function tezStay({ checkIn, nights }: TezQuote): string {
+  const date = checkInFormat.format(new Date(checkIn)).replace(/\s+г\.$/u, '');
+  const plural = nightPlural.select(nights);
+  return `${date} · ${nights} ${plural === 'one' ? 'ночь' : plural === 'few' ? 'ночи' : 'ночей'}`;
+}
+
+export function tezMeal({ meal }: TezQuote): string {
+  return meal?.replace(/^размещение без питания$/iu, 'Без питания') ?? 'Питание не указано';
+}
+
 export function tezQuote({ terms }: AttributedCandidate['candidate'], facts: Record<string, unknown>, observedAt: string): TezQuote | undefined {
-  const { propertyId, roomId, mealPlanId, checkInDate, nights, originId, destinationId, transferIncluded, quote } = terms;
+  const { propertyId, roomId, mealPlanId, checkInDate, nights, originId, destinationId, transferIncluded, hotelStars, quote } = terms;
   const external = facts['price.externalFlights'];
-  if (!propertyId || !roomId || !mealPlanId || !checkInDate || nights === undefined || quote?.original.kind !== 'exact'
+  const url = propertyId && tezHotelUrl(propertyId);
+  if (!propertyId || !url || !roomId || !mealPlanId || !checkInDate || nights === undefined || quote?.original.kind !== 'exact'
     || typeof external !== 'boolean') return;
   const tour = createHash('sha256').update(JSON.stringify([propertyId, roomId, mealPlanId, checkInDate, nights,
     originId, destinationId, facts['tour.typeId'], external, transferIncluded, facts['price.insurance']])).digest('hex');
   const name = facts['hotel.name'];
+  const resort = destinationId === 'HKT' ? 'Пхукет'
+    : typeof facts['tour.regionName'] === 'string' ? facts['tour.regionName'] : undefined;
   return { hotel: propertyId, tour, name: typeof name === 'string' ? name : `Отель TEZ №${propertyId.slice(4)}`,
-    url: `https://www.tez-tour.com/hotel.html?id=${propertyId.slice(4)}`, checkIn: checkInDate, nights,
+    resort, origin: originId === 'LED' ? 'Санкт-Петербург' : originId === 'MOW' ? 'Москва' : undefined,
+    stars: hotelStars, meal: typeof facts['meal.name'] === 'string' ? facts['meal.name'] : undefined,
+    room: typeof facts['room.name'] === 'string' ? facts['room.name'] : undefined,
+    url, checkIn: checkInDate, nights,
     price: quote.original.amount, external, observedAt };
+}
+
+export function tezPrice({ amount, currency }: Money): string {
+  const [whole, fraction] = amount.split('.');
+  return `${whole.replace(/\B(?=(\d{3})+(?!\d))/gu, ' ')}${fraction ? ',' + fraction : ''} `
+    + (currency === 'RUB' ? '₽' : currency);
 }
 
 export function compareTezQuotes(a: TezQuote, b: TezQuote): number {

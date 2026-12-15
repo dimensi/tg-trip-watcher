@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { renderMobilePng } from '../reports/render';
-import { tezPrice, type TezQuote } from '../sources/tezQuote';
+import { tezMeal, tezPrice, tezStay, type TezQuote } from '../sources/tezQuote';
 
 const pageOrigin = 'https://www.tez-tour.com';
 const photoOrigin = 'https://s.tez-tour.com';
@@ -97,8 +97,8 @@ export function renderTezCard(quote: TezQuote, image: Buffer | undefined, twoRoo
       ...(quote.external ? [text('Рейс подбирается отдельно. Его цена не подтверждена.', { fontSize: 13, fontWeight: 700, color: '#854218' })]
         : [text('Котировка пакета · рейс не подтверждён', { fontSize: 13, color: '#244b48' })]),
     ], { borderRadius: 14, backgroundColor: '#d9f5ed', padding: 13, gap: 4 }),
-    text(`Заезд ${quote.checkIn} · ${quote.nights} ноч.`, { fontSize: 15, fontWeight: 700 }),
-    text(`Питание: ${quote.meal ?? 'не указано'}`, { fontSize: 13, color: '#c7dce0' }),
+    text(`Заезд ${tezStay(quote)}`, { fontSize: 15, fontWeight: 700 }),
+    text(tezMeal(quote), { fontSize: 13, color: '#c7dce0' }),
     text(`Номер: ${quote.room ?? 'тип не указан'}`, { fontSize: 13, color: '#c7dce0' }),
     text('Заезд — не вылет. Наличие и цену уточняйте.', { fontSize: 12, color: '#a9c5cd' }),
     ...(twoRooms ? [text('Расчёт на два номера недоступен.', { fontWeight: 700, fontSize: 13, color: '#ffda97' })] : []),

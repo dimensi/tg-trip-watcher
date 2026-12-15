@@ -236,7 +236,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
         const dispatchTime = clock();
         if (!current(row) || store.ignores(ownerId)(quote) || quote.checkIn < new Date(dispatchTime).toISOString().slice(0, 10)
           || deferQuiet(dispatchTime, [policy]) !== undefined || !store.submit(ownerId, alert, dispatchTime)) continue;
-        const result = await sendTezAlert(bot.api, send, ownerId, tezAlertText(quote, latest.rooms.length, latest.travelers.length),
+        const result = await sendTezAlert(bot.api, send, ownerId, quote.hotel, tezAlertText(quote, latest.rooms.length, latest.travelers.length),
           alert.token, png, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), () => new Date(clock()));
         count(`tez-alert-${result.status}`);
         if (!available()) return;

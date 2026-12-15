@@ -178,7 +178,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const resort = ['Пхукет', 'PHUKET', 14369, 7078312];
   const tezRow = (date: string, total: string, hotel = 642666) => [date, [], 'Вт', 12, '', resort,
     ['', hotel === 642666 ? 'MAIKHAO HOTEL 4 *' : 'SUN & SEA 4 *', '', hotel],
-    ['BB', 'Только завтраки', 2424], [14815], [[2, 0, 0]],
+    ['RO', 'Размещение без питания', 2424], [14815], [[2, 0, 0]],
     { currency: 'р', currencyId: 8390, total, priceTypes: [true, true, true, true] },
     [], 'Есть', [], { externalFlights: { value: true } }, 1];
   const seeded = mapTezResult({ ...payload, data: [tezRow('02.03.2027', '170452')] }, {
@@ -231,8 +231,11 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const host = f.open(sourceOptions);
   await host.start();
   await host.sources.runNow();
-  assert.match(f.screen().text, /642666[\s\S]*2027-03-02 · 12 ноч. · 170 452 ₽/u);
+  assert.match(f.screen().text, /642666[\s\S]*2 марта 2027 · 12 ночей · 170 452 ₽/u);
   const firstAlert = f.screen();
+  const openHotel = { text: 'Открыть отель', url: 'https://www.tez-tour.com/hotel.html?id=642666' };
+  assert.deepEqual(firstAlert.reply_markup?.inline_keyboard[0][0], openHotel);
+  assert.equal(firstAlert.reply_markup?.inline_keyboard[0][1].text, 'Не интересно');
   assert.ok('photo' in firstAlert);
   const photo = sharp(f.photos[0]);
   assert.equal((await photo.metadata()).width, 720);
@@ -252,20 +255,30 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   await f.until(() => f.scalar('SELECT count(*) FROM projection_results') === 2);
   assert.equal(f.scalar('SELECT count(*) FROM versions'), 0);
   assert.equal(f.sends(), 2);
-  assert.match(lateAlert.text, /<a href="https:\/\/www\.tez-tour\.com\/hotel\.html\?id=642666">MAIKHAO HOTEL 4 \*<\/a>[\s\S]*2027-03-14 · 12 ноч. · 171 828 ₽[\s\S]*2 взрослых, 1 номер[\s\S]*Расчёт на два номера недоступен[\s\S]*регулярный рейс/iu);
+  assert.match(lateAlert.text, /<a href="https:\/\/www\.tez-tour\.com\/hotel\.html\?id=642666">MAIKHAO HOTEL 4 \*<\/a>[\s\S]*14 марта 2027 · 12 ночей · 171 828 ₽\nБез питания[\s\S]*2 взрослых, 1 номер[\s\S]*Расчёт на два номера недоступен[\s\S]*регулярный рейс/iu);
   await f.click('Не интересно', firstAlert, { id: 202, is_bot: false, first_name: 'Other' });
   assert.equal(f.screen(), lateAlert);
   f.setChat(null);
   await f.click('Не интересно', firstAlert);
   assert.equal(f.screen(), lateAlert);
   f.setChat(actor.chatId);
-  await f.click('Не интересно', firstAlert);
+  const dbLegacy = new Database(f.path);
+  try {
+    dbLegacy.prepare(`UPDATE tez_alerts SET quote=json_remove(quote,'$.url')
+      WHERE json_extract(quote,'$.checkIn')='2027-03-02'`).run();
+  } finally { dbLegacy.close(); }
+  const legacyAlert = { ...firstAlert, reply_markup: {
+    inline_keyboard: [[firstAlert.reply_markup!.inline_keyboard[0][1]]],
+  } };
+  await f.click('Не интересно', legacyAlert);
+  assert.deepEqual(f.screen().reply_markup?.inline_keyboard.flat().find(b => 'url' in b), openHotel);
   await f.click('Этот тур');
+  assert.deepEqual(f.screen().reply_markup?.inline_keyboard[0][0], openHotel);
   assert.equal(f.scalar("SELECT count(*) FROM tez_ignores WHERE kind='tour'"), 1);
   const undoTour = f.screen();
   let rejected = 0;
   f.reject(text => {
-    if (!text.includes('2027-03-05')) return false;
+    if (!text.includes('Заезд 5 марта 2027')) return false;
     rejected++;
     return true;
   });
@@ -305,7 +318,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   let ambiguous = 0;
   f.reject((text, method) => {
     if (method !== 'sendPhoto' || !text.includes('175 000 ₽')) return false;
-    if (text.includes('2027-03-08')) { mediaRejected++; return 400; }
+    if (text.includes('Заезд 8 марта 2027')) { mediaRejected++; return 400; }
     ambiguous++;
     return 'unknown';
   });
@@ -337,6 +350,8 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   await f.click('Отменить', undoHotel);
   assert.equal(f.scalar("SELECT count(*) FROM tez_ignores WHERE kind='hotel'"), 0);
   await f.click('Отменить', undoTour);
+  assert.deepEqual(f.screen().reply_markup?.inline_keyboard[0][0], openHotel);
+  assert.equal(f.screen().reply_markup?.inline_keyboard[0][1].text, 'Не интересно');
   assert.equal(f.scalar('SELECT count(*) FROM tez_ignores'), 0);
   await reopened.sources.runNow();
   await reopened.sources.runNow();

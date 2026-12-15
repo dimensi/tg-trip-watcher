@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { renderMobilePng } from '../reports/render';
-import { tezMeal, tezPrice, tezStay, type TezQuote } from '../sources/tezQuote';
+import { tezFlightNote, tezHotelName, tezMeal, tezPrice, tezStay, type TezQuote } from '../sources/tezQuote';
 
 const pageOrigin = 'https://www.tez-tour.com';
 const photoOrigin = 'https://s.tez-tour.com';
@@ -60,7 +60,7 @@ export function createTezHotelPhotos(request = globalThis.fetch) {
             deadline, photoLimit, /^image\/(?:jpeg|png|webp)\b/i);
           if (bytes) {
             const resized = await sharp(bytes, { limitInputPixels: 12_000_000 })
-              .rotate().resize(640, 340, { fit: 'cover' }).jpeg({ quality: 82 }).toBuffer();
+              .rotate().resize(656, 248, { fit: 'cover' }).jpeg({ quality: 82 }).toBuffer();
             if (resized.length <= 256 * 1024) image = resized;
           }
         }
@@ -82,25 +82,23 @@ const stack = (children: Parameters<typeof renderMobilePng>[0][], style: Style) 
   type: 'div', props: { children, style: { display: 'flex', flexDirection: 'column', ...style } },
 });
 
-export function renderTezCard(quote: TezQuote, image: Buffer | undefined, twoRooms: boolean) {
-  const route = [quote.origin, quote.resort ?? 'Таиланд · курорт не подтверждён'].filter(Boolean).join(' — ');
-  const name = quote.name.replace(/\s+[1-5]\s*\*$/u, '');
+export function renderTezCard(quote: TezQuote, image: Buffer | undefined) {
+  const route = [quote.origin, quote.resort ?? 'Таиланд'].filter(Boolean).join(' — ');
   return renderMobilePng(stack([
-    text(`TEZ TOUR  /  ${route}`, { fontSize: 13, fontWeight: 700, color: '#9bdacd' }),
     ...(image ? [{ type: 'img', props: { src: `data:image/jpeg;base64,${image.toString('base64')}`,
-      width: 320, height: 170, style: { borderRadius: 14 } } }] : []),
-    text(name, { fontSize: 26, fontWeight: 700, lineHeight: 1.15 }),
-    ...(quote.stars ? [text(`Класс отеля: ${quote.stars} *`, { fontSize: 13, color: '#a9c5cd' })] : []),
+      width: 328, height: 124, style: { borderRadius: 12 } } }] : []),
     stack([
-      text(tezPrice(quote.price), { color: '#103432', fontSize: 33, fontWeight: 700 }),
-      text('Ориентир за 2 взрослых · 1 номер', { color: '#244b48', fontSize: 14 }),
-      ...(quote.external ? [text('Рейс подбирается отдельно. Его цена не подтверждена.', { fontSize: 13, fontWeight: 700, color: '#854218' })]
-        : [text('Котировка пакета · рейс не подтверждён', { fontSize: 13, color: '#244b48' })]),
-    ], { borderRadius: 14, backgroundColor: '#d9f5ed', padding: 13, gap: 4 }),
-    text(`Заезд ${tezStay(quote)}`, { fontSize: 15, fontWeight: 700 }),
-    text(tezMeal(quote), { fontSize: 13, color: '#c7dce0' }),
-    text(`Номер: ${quote.room ?? 'тип не указан'}`, { fontSize: 13, color: '#c7dce0' }),
-    text('Заезд — не вылет. Наличие и цену уточняйте.', { fontSize: 12, color: '#a9c5cd' }),
-    ...(twoRooms ? [text('Расчёт на два номера недоступен.', { fontWeight: 700, fontSize: 13, color: '#ffda97' })] : []),
-  ], { width: 360, gap: 9, padding: 20, backgroundColor: '#123536', color: '#ffffff', fontFamily: 'Noto Sans' }));
+      text(route, { fontSize: 16, fontWeight: 700, color: '#9bdacd' }),
+      text(tezHotelName(quote), { fontSize: 22, fontWeight: 700, lineHeight: 1.12 }),
+    ], { gap: 3 }),
+    stack([
+      text(tezPrice(quote.price), { color: '#103432', fontSize: 38, fontWeight: 700, lineHeight: 1.05 }),
+      text('2 взрослых · 1 номер', { color: '#244b48', fontSize: 17 }),
+    ], { borderRadius: 12, backgroundColor: '#d9f5ed', padding: '8px 12px', gap: 2 }),
+    stack([
+      text(`Заезд ${tezStay(quote)}`, { fontSize: 17, fontWeight: 700 }),
+      text(`${quote.room ?? 'Тип номера не указан'} · ${tezMeal(quote)}`, { fontSize: 16, color: '#c7dce0' }),
+    ], { gap: 2 }),
+    text(tezFlightNote(quote.external), { fontSize: 16, color: '#9bdacd' }),
+  ], { width: 360, gap: 8, padding: 16, backgroundColor: '#123536', color: '#ffffff', fontFamily: 'Noto Sans' }));
 }

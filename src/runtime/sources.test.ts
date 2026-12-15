@@ -65,6 +65,7 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
   let parses = 0;
   let sends = 0;
   const notifications: string[] = [];
+  const alerts: { text: string; url: string }[] = [];
   const photos: Buffer[] = [];
   let rejectSend: ((text: string, method: string) => number | 'unknown' | boolean) | undefined;
   const cleanup: (() => Promise<unknown>)[] = [];
@@ -119,6 +120,11 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
       screen = { message_id: ++sends, chat, from: botInfo, date: Math.floor(Date.now() / 1000), text: text as string,
         ...(method === 'sendPhoto' && { caption: text as string, photo: [{ file_id: 'photo', file_unique_id: 'u', width: 720, height: 900 }] }),
         reply_markup: 'reply_markup' in request ? request.reply_markup as InlineKeyboardMarkup : undefined };
+      const buttons = screen.reply_markup?.inline_keyboard.flat();
+      const hotel = buttons?.find(button => button.text === 'Открыть отель');
+      if (hotel && 'url' in hotel && buttons?.some(button => button.text === 'Не интересно')) {
+        alerts.push({ text: screen.text, url: hotel.url });
+      }
       return { ok: true, result: screen } as never;
     });
     const host = createTravelHostWithSources(bot, {
@@ -151,7 +157,7 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
       await delay(5);
     }
   }
-  return { open, openMenu, click, path, socketPath, scalar, until, notifications, photos, clock: () => now, parses: () => parses, sends: () => sends, revoke: () => { owner = null; },
+  return { open, openMenu, click, path, socketPath, scalar, until, notifications, alerts, photos, clock: () => now, parses: () => parses, sends: () => sends, revoke: () => { owner = null; },
     setChat: (chatId: number | null) => { configuredChat = chatId; },
     screen: () => screen, reject: (predicate?: typeof rejectSend) => { rejectSend = predicate; },
     setTime: (time: string) => { now = Date.parse(time); } };
@@ -231,7 +237,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const host = f.open(sourceOptions);
   await host.start();
   await host.sources.runNow();
-  assert.match(f.screen().text, /642666[\s\S]*2 марта 2027 · 12 ночей · 170 452 ₽/u);
+  assert.match(f.screen().text, /^<b>170 452 ₽<\/b> за 2 взрослых · 1 номер\nЗаезд 2 марта 2027 · 12 ночей/u);
   const firstAlert = f.screen();
   const openHotel = { text: 'Открыть отель', url: 'https://www.tez-tour.com/hotel.html?id=642666' };
   assert.deepEqual(firstAlert.reply_markup?.inline_keyboard[0][0], openHotel);
@@ -255,7 +261,8 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   await f.until(() => f.scalar('SELECT count(*) FROM projection_results') === 2);
   assert.equal(f.scalar('SELECT count(*) FROM versions'), 0);
   assert.equal(f.sends(), 2);
-  assert.match(lateAlert.text, /<a href="https:\/\/www\.tez-tour\.com\/hotel\.html\?id=642666">MAIKHAO HOTEL 4 \*<\/a>[\s\S]*14 марта 2027 · 12 ночей · 171 828 ₽\nБез питания[\s\S]*2 взрослых, 1 номер[\s\S]*Расчёт на два номера недоступен[\s\S]*регулярный рейс/iu);
+  assert.equal(lateAlert.text, '<b>171 828 ₽</b> за 2 взрослых · 1 номер\nЗаезд 14 марта 2027 · 12 ночей\n\n'
+    + 'Перелёт подбирается отдельно.\nЦена на два номера неизвестна.');
   await f.click('Не интересно', firstAlert, { id: 202, is_bot: false, first_name: 'Other' });
   assert.equal(f.screen(), lateAlert);
   f.setChat(null);
@@ -307,7 +314,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   await reopened.sources.runNow();
   await reopened.sources.runNow();
   assert.equal(rejected, 1, 'a pending retry cannot send a hidden hotel');
-  const alternatives = f.notifications.filter(text => text.startsWith('TEZ TOUR ·') && text.includes('SUN &amp; SEA'));
+  const alternatives = f.notifications.filter(text => /Заезд (?:8|25) марта 2027/u.test(text));
   assert.equal(alternatives.length, 2, 'initial best remaining tour in each window');
   const beforeRepeat = f.sends();
   alternate = '175000';
@@ -324,7 +331,8 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   assert.equal(f.sends(), beforeRepeat + 1, 'explicit media rejection falls back to text; ambiguous upload does not');
   assert.equal(mediaRejected, 1);
   assert.equal(ambiguous, 1);
-  assert.match(f.screen().text, /SUN &amp; SEA[\s\S]*175 000 ₽/u);
+  assert.match(f.screen().text, /TEZ TOUR · [^\n]+\n<a href="https:\/\/www\.tez-tour\.com\/hotel\.html\?id=800001">SUN &amp; SEA 4\*<\/a>\n\nЗаезд 8 марта 2027 · 12 ночей\n[^\n]+ · Без питания\n\n<b>175 000 ₽<\/b> за 2 взрослых · 1 номер\nПерелёт подбирается отдельно\.\nЦена на два номера неизвестна\./u);
+  assert.deepEqual(f.screen().reply_markup?.inline_keyboard[0].map(button => button.text), ['Открыть отель', 'Не интересно']);
   f.reject();
   const beforePolicy = f.sends();
   alternate = '174500';
@@ -342,7 +350,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   await reopened.sources.runNow();
   await reopened.sources.runNow();
   assert.equal(f.sends(), beforePolicy + 2, 'both windows resume after quiet hours');
-  assert.ok(f.notifications.slice(-2).every(text => /SUN &amp; SEA[\s\S]*174 500 ₽/u.test(text)),
+  assert.ok(f.notifications.slice(-2).every(text => /<b>174 500 ₽<\/b>[^\n]+\nЗаезд (?:8|25) марта 2027/u.test(text)),
     'owner ignores remain active after profile revisions change');
   await f.click('Отменить', undoHotel);
   assert.equal(f.scalar("SELECT count(*) FROM tez_ignores WHERE kind='hotel'"), 0);
@@ -352,7 +360,8 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   assert.equal(f.scalar('SELECT count(*) FROM tez_ignores'), 0);
   await reopened.sources.runNow();
   await reopened.sources.runNow();
-  assert.match(f.notifications.filter(text => text.startsWith('TEZ TOUR ·')).at(-1)!, /MAIKHAO[\s\S]*169 000 ₽/u);
+  assert.match(f.notifications.at(-1)!, /<b>169 000 ₽<\/b>[^\n]+\nЗаезд 2 марта 2027/u);
+  assert.deepEqual(f.screen().reply_markup?.inline_keyboard[0][0], openHotel);
   await f.openMenu();
   await f.click('Мои поиски');
   await f.click(/Пхукет|phuket-family/iu);
@@ -1228,8 +1237,8 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   f.setTime('2026-12-14T21:31:00Z');
   await host.sources.runNow();
   assert.deepEqual(host.owner.tezFamilyQuotes().map(quote => quote.profile), [tezDiagnosticCode(secondFamily.id)]);
-  assert.ok(f.notifications.some(text => text.includes('Anonymous 2')), 'hidden exact hotel cannot suppress visible fallback');
-  assert.ok(f.notifications.some(text => text.includes('Anonymous 3') && text.includes('Не цена для всей группы.')),
+  assert.ok(f.alerts.some(({ url }) => url.endsWith('id=600002')), 'hidden exact hotel cannot suppress visible fallback');
+  assert.ok(f.alerts.some(({ url, text }) => url.endsWith('id=600003') && text.includes('Не цена для всей группы.')),
     'one adult and one child are not a DBL party');
   await host.stop();
   let changedAccommodationRequests = 0;

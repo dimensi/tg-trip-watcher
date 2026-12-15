@@ -1,7 +1,7 @@
 import { Composer, GrammyError, InputFile, type Api, type Context } from 'grammy';
 import { sendTelegramOnce, type TelegramSendMethod } from '../notifier/transport';
 import { escapeHtml, telegramHtmlLink } from '../security/telegram';
-import { tezHotelUrl, tezMeal, tezPrice, tezStay, type TezQuote } from '../sources/tezQuote';
+import { tezFlightNote, tezHotelName, tezHotelUrl, tezMeal, tezPrice, tezStay, type TezQuote } from '../sources/tezQuote';
 import type { TravelStore } from '../storage';
 
 const button = (text: string, action: string, token: string) => ({ text, callback_data: `tez:${action}:${token}` });
@@ -19,24 +19,29 @@ export const tezPriceCaveat = (external: boolean) => external
 
 export const tezTwoRoomsUnavailable = 'Расчёт на два номера недоступен.';
 
-export function tezAlertText(quote: TezQuote, rooms: number, { adults, children }: { adults: number; children: number }): string {
-  const route = [quote.origin, quote.resort ?? 'Таиланд · курорт не подтверждён'].filter(Boolean).join(' → ');
-  const accommodation = [tezMeal(quote), quote.room].filter(Boolean).join(' · ');
-  return `TEZ TOUR · ${escapeHtml(route)}\n${telegramHtmlLink(quote.url, quote.name)}\n`
-    + `Заезд ${tezStay(quote)} · ${tezPrice(quote.price)}\n${escapeHtml(accommodation)}\n`
-    + 'Ориентир за 2 взрослых, 1 номер.'
-    + (adults !== 2 || children !== 0 || rooms !== 1 ? ' Не цена для всей группы.' : '')
-    + (rooms > 1 ? ` ${tezTwoRoomsUnavailable}` : '') + `\n${tezPriceCaveat(quote.external)}\n`
-    + 'Заезд — не дата вылета. Наличие и итоговую стоимость уточняйте.';
+export function tezAlertCopy(quote: TezQuote, rooms: number, { adults, children }: { adults: number; children: number }) {
+  const route = [quote.origin, quote.resort ?? 'Таиланд'].filter(Boolean).join(' → ');
+  const accommodation = `${quote.room ?? 'Тип номера не указан'} · ${tezMeal(quote)}`;
+  const price = `<b>${escapeHtml(tezPrice(quote.price))}</b> за 2 взрослых · 1 номер`;
+  const stay = `Заезд ${tezStay(quote)}`;
+  const note = [tezFlightNote(quote.external),
+    rooms === 2 ? 'Цена на два номера неизвестна.' : rooms > 2 || adults !== 2 || children !== 0
+      ? 'Не цена для всей группы.' : undefined].filter(Boolean).join('\n');
+
+  return {
+    caption: `${price}\n${stay}\n\n${note}`,
+    text: `TEZ TOUR · ${escapeHtml(route)}\n${telegramHtmlLink(quote.url, tezHotelName(quote))}\n\n`
+      + `${stay}\n${escapeHtml(accommodation)}\n\n${price}\n${note}`,
+  };
 }
 
-export async function sendTezAlert(api: Api, send: TelegramSendMethod, ownerId: string, hotel: string, text: string,
+export async function sendTezAlert(api: Api, send: TelegramSendMethod, ownerId: string, hotel: string, { text, caption }: ReturnType<typeof tezAlertCopy>,
   token: string, png: Buffer | undefined, signal: AbortSignal, now: () => Date, canFallback: () => boolean) {
   const keyboard = tezAlertKeyboard(hotel, token);
   const message = { text, reply_markup: { inline_keyboard: keyboard } };
   if (png) {
     let mediaRejected = false;
-    const result = await sendTelegramOnce(ownerId, message, async ({ chat_id, text, parse_mode }, deadline) => {
+    const result = await sendTelegramOnce(ownerId, { ...message, text: caption }, async ({ chat_id, text, parse_mode }, deadline) => {
       try {
         const result = await api.sendPhoto(chat_id, new InputFile(png, 'tez-tour.png'),
           { caption: text, parse_mode, reply_markup: { inline_keyboard: keyboard } },

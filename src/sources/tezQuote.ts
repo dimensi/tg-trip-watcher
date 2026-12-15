@@ -39,6 +39,16 @@ export function tezMeal({ meal }: TezQuote): string {
   return meal?.replace(/^размещение без питания$/iu, 'Без питания') ?? 'Питание не указано';
 }
 
+export function tezHotelName({ name, stars }: TezQuote): string {
+  const suffix = /\s+([1-5])\s*\*$/u.exec(name);
+  const rating = stars ?? suffix?.[1];
+  return rating ? `${name.replace(/\s+[1-5]\s*\*$/u, '')} ${rating}*` : name;
+}
+
+export const tezFlightNote = (external: boolean) => external
+  ? 'Перелёт подбирается отдельно.'
+  : 'Пакет · рейс не подтверждён.';
+
 export function tezQuote({ terms }: AttributedCandidate['candidate'], facts: Record<string, unknown>, observedAt: string): TezQuote | undefined {
   const { propertyId, roomId, mealPlanId, checkInDate, nights, originId, destinationId, transferIncluded, hotelStars, quote } = terms;
   const external = facts['price.externalFlights'];

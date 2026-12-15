@@ -14,7 +14,7 @@ import { createManualSources, type ApprovedTelegramPostLookup } from './sourcesM
 import { isTezIndicative, tezFamilyParty, tezFamilyScope, tezParserVersion, tezQueries, type TezSearchFilters } from './sourcesTez';
 import { telegramSend } from './bot';
 import { createTezHotelPhotos, renderTezCard } from './tezCard';
-import { sendTezAlert, tezAlertCallbacks, tezAlertText, tezPriceCaveat, tezTwoRoomsUnavailable } from './tezNotifications';
+import { sendTezAlert, tezAlertCallbacks, tezAlertCopy, tezPriceCaveat, tezTwoRoomsUnavailable } from './tezNotifications';
 
 type TezSchedule = SourceHttpOptions & {
   enabled: true;
@@ -230,14 +230,14 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
         prepared++;
         const photo = await hotelPhoto(quote.hotel, signal);
         if (!current(row)) continue;
-        const png = await renderTezCard(quote, photo, latest.rooms.length > 1).catch(() => {
+        const png = await renderTezCard(quote, photo).catch(() => {
           count('tez-card-render-failed');
           return undefined;
         });
         const dispatchTime = clock();
         if (!current(row) || store.ignores(ownerId)(quote) || quote.checkIn < new Date(dispatchTime).toISOString().slice(0, 10)
           || deferQuiet(dispatchTime, [policy]) !== undefined || !store.submit(ownerId, alert, dispatchTime)) continue;
-        const result = await sendTezAlert(bot.api, send, ownerId, quote.hotel, tezAlertText(quote, latest.rooms.length, tezFamilyParty(latest)),
+        const result = await sendTezAlert(bot.api, send, ownerId, quote.hotel, tezAlertCopy(quote, latest.rooms.length, tezFamilyParty(latest)),
           alert.token, png, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), () => new Date(clock()), () => {
             if (!current(row)) return false;
             const binding = host.owner.tezContext();

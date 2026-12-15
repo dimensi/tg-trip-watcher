@@ -1,0 +1,442 @@
+{
+  "auth": {
+    "tests": [
+      [
+        "src/bot/index.test.ts",
+        "authorization enforces private sender ownership and a deliberate legacy migration"
+      ],
+      [
+        "src/runtime/miniApp.test.ts",
+        "Mini App validates Telegram signature, exact owner, private chat and expiration"
+      ],
+      [
+        "src/runtime/parsingHost.test.ts",
+        "3 nontravel and injection never expose provider data, and spoofed public ID has no grant"
+      ],
+      [
+        "src/runtime/productionSources.test.ts",
+        "public parser authority is scoped to the exact revision and live mapped username"
+      ],
+      [
+        "src/security/telegram.test.ts",
+        "Telegram links accept HTTP(S) URLs without userinfo and escape HTML"
+      ],
+      [
+        "src/storage/storage.test.ts",
+        "offer detail/history/preference cannot be accessed by owner without matching offer"
+      ]
+    ],
+    "risk": "Reject forged or stale Telegram identity, cross-owner reads and unapproved disclosure to providers."
+  },
+  "delivery": {
+    "tests": [
+      [
+        "src/bot/reports.test.ts",
+        "scheduled daily and weekly sends persist, share rate limits, honor opt-out and deduplicate ambiguity"
+      ],
+      [
+        "src/bot/reports.test.ts",
+        "expired submission lease after process restart never resends the same slot"
+      ],
+      [
+        "src/notifier/claimTransport.test.ts",
+        "oversized, duplicate, empty, and incorrectly hydrated claims never send a prefix"
+      ],
+      [
+        "src/runtime/bot.test.ts",
+        "a real SQLite digest handles 429 across reopen and settles only on a valid grammY receipt"
+      ],
+      [
+        "src/runtime/bot.test.ts",
+        "unbound delivery waits and a rebound recipient gets no send or receipt"
+      ],
+      [
+        "src/runtime/bot.test.ts",
+        "delivery hydration accepts only the live lease and captured owner, profile revision, version, match and links"
+      ],
+      [
+        "src/runtime/bot.test.ts",
+        "an owner edit after a digest is claimed releases every unsent card and preserves the valid companion"
+      ],
+      [
+        "src/runtime/bot.test.ts",
+        "the lifecycle attaches one real bot store, fences shutdown updates and restarts with durable receipts"
+      ],
+      [
+        "src/runtime/host.test.ts",
+        "grammY owner binding, prepared parse, multiple profiles, verified receipt, durable rematch and restart"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "8 inbox before profiles, one parse across profiles and one coalesced send after restart"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "9 comparable channels merge evidence, weak syndication only deduplicates a recipient and unchanged fare"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "10 observed price history and 11 edited head retain alternate support and reject stale replay"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "13 rate-limited send stays queued across reopen and stale lease cannot settle"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "14 SQLite abort rolls back outbox and match after publication, then reopen delivers once"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "unbound urgent coalescing honors a later digest profile’s quiet hours and batches digest cards after reopen"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "quiet policy removal releases a due instant after reopen and a later urgent wins an existing digest"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "recipient 429 is atomic with batch settlement and cannot be imposed by a stale token"
+      ],
+      [
+        "src/storage/storage.test.ts",
+        "digest grouped receipt is atomic and rate deadlines survive another handle"
+      ],
+      [
+        "src/storage/storage.test.ts",
+        "exact syndication suppresses notifications without sticking to a superseded cohort"
+      ]
+    ],
+    "risk": "Send only current authorized matches, coalesce duplicates, and preserve retry state and receipts across restarts."
+  },
+  "intake": {
+    "tests": [
+      [
+        "src/runtime/parsingHost.test.ts",
+        "1 five distinct travel offers in one live post project separately"
+      ],
+      [
+        "src/runtime/parsingHost.test.ts",
+        "entity targets survive Telegram live/history and trusted manual ingress preserves exact inline anchors"
+      ],
+      [
+        "src/runtime/parsingHost.test.ts",
+        "entity-free Telegram history, edited difference and live replay preserve exact admission and revision identity"
+      ],
+      [
+        "src/runtime/parsingHost.test.ts",
+        "ineligible or entity-owned URL text cannot supply a fare in the Telegram host"
+      ],
+      [
+        "src/runtime/sources.test.ts",
+        "manual previews are read-only, explicit imports deduplicate and Telegram lookup is scoped before dispatch"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "structured authority wins both arrival orders and older provider projections stay historical after upgrade"
+      ],
+      [
+        "src/services/travelPipeline.test.ts",
+        "album evidence must resolve to captured members and quote time follows priced member"
+      ],
+      [
+        "src/telegram/source.test.ts",
+        "canonical caption and UTF-16 entities preserve album members, out-of-order edits and same-second conflicts"
+      ],
+      [
+        "src/telegram/source.test.ts",
+        "atomic page failure, restart and live overlap preserve the pinned interval and parse work"
+      ],
+      [
+        "src/telegram/source.test.ts",
+        "periodic and reconnect difference recover old-ID edits without moving history or accepting live PTS"
+      ],
+      [
+        "src/telegram/source.test.ts",
+        "overlapping reload and stop join admission and ignore stale raw callbacks and reconnects"
+      ],
+      [
+        "src/telegram/source.test.ts",
+        "stop discards a late history RPC result before commit and releases its fence"
+      ],
+      [
+        "src/telegram/source.test.ts",
+        "authored attachments stay in revision identity while a generated webpage preview does not"
+      ]
+    ],
+    "risk": "Carry Telegram and manual posts through admission, exact revision replay, history checkpoints and local extraction without lost or invented offers."
+  },
+  "migration": {
+    "tests": [
+      [
+        "src/storage/storage.test.ts",
+        "concurrent processes serialize a stranded rebuild and first admission"
+      ],
+      [
+        "src/storage/storage.test.ts",
+        "SIGKILL during parent rebuild leaves old rows, FK, sequence and version intact before two-handle reopen"
+      ],
+      [
+        "src/storage/storage.test.ts",
+        "SIGKILL after history cursor and first admission have been written rolls back all three before reopen"
+      ],
+      [
+        "src/storage/storage.test.ts",
+        "v9 filter retirement fences old evaluations and pending delivery across restarts"
+      ],
+      [
+        "src/storage/storage.test.ts",
+        "runtime migration rolls back DDL and data after an actual SQLite capture rewrite fault"
+      ],
+      [
+        "src/storage/storage.test.ts",
+        "mixed migrated waiting links transfer once across receipts and rebinding while quarantine remains an audit"
+      ],
+      [
+        "src/storage/storage.test.ts",
+        "a migrated text parse keeps its candidate provenance while real structured intake gets the original namespace"
+      ]
+    ],
+    "risk": "Protect durable captures, cursors and delivery fences through legacy upgrades, concurrent opens and hard process failure."
+  },
+  "pricing": {
+    "tests": [
+      [
+        "src/intelligence/itineraries/index.test.ts",
+        "true observed direct costs compare, including explicit round-trip bags and transfers"
+      ],
+      [
+        "src/intelligence/itineraries/index.test.ts",
+        "outbound-only and incorrectly scoped baggage cannot price the return leg"
+      ],
+      [
+        "src/intelligence/itineraries/index.test.ts",
+        "uncertain direct quote premises and possibly mandatory optional tax withhold exact price"
+      ],
+      [
+        "src/notifier/presentation.test.ts",
+        "Pattaya cards, details, comparison and digest leave unsourced child pricing out"
+      ],
+      [
+        "src/parser/stage1IntroSmoke.test.ts",
+        "announcement accepts an emoji and a semicolon-separated sibling without crossing quote ownership"
+      ],
+      [
+        "src/parser/stage1IntroSmoke.test.ts",
+        "an enclosed listing in a neutral-looking intro does not become an offer"
+      ],
+      [
+        "src/parser/stage1IntroSmoke.test.ts",
+        "an unknown child amount is distinct from an ambiguous quoted party or conflicting attached basis"
+      ],
+      [
+        "src/parser/stage1IntroSmoke.test.ts",
+        "explicit shared dates keep live-marker price bullets as separate room variants"
+      ],
+      [
+        "src/pricing/pricing.test.ts",
+        "accepts independent 2+1 and 4+1 observed family prices with source spellings"
+      ],
+      [
+        "src/pricing/pricing.test.ts",
+        "a quote for two cannot price the whole family, including a room or group quote for two"
+      ],
+      [
+        "src/pricing/pricing.test.ts",
+        "split flight allocations need explicit applicable child price, including observed zero"
+      ],
+      [
+        "src/pricing/pricing.test.ts",
+        "multiroom pricing supports combined or split bookings with exact compatible room assignments"
+      ],
+      [
+        "src/pricing/pricing.test.ts",
+        "checks age across departure, return, hotel check-in and checkout"
+      ],
+      [
+        "src/pricing/pricing.test.ts",
+        "required, included, optional, and uncertain fee handling"
+      ],
+      [
+        "src/pricing/pricing.test.ts",
+        "FX is dated, directional, nominal and exact per component with no inferred conversion"
+      ],
+      [
+        "src/pricing/pricing.test.ts",
+        "unknown conditions, dates, direction, availability, and basis cannot imply bookability"
+      ],
+      [
+        "src/pricing/pricing.test.ts",
+        "booking-wide fee aliases cannot inflate exact totals or supported minimums"
+      ],
+      [
+        "src/profiles/matching.test.ts",
+        "total budget preserves zero, exact decimal precision, currency and lower-bound implications"
+      ],
+      [
+        "src/profiles/matching.test.ts",
+        "estimate binding rejects stale scope, wrong party, wrong rooms and altered or unrelated contributions"
+      ],
+      [
+        "src/runtime/matchingItineraries.test.ts",
+        "18, 24 and 25 SQLite-backed itinerary comparison uses active commitments, verified fit and timely FX"
+      ],
+      [
+        "src/runtime/parsingHost.test.ts",
+        "emoji-prefixed supplier clauses still fence indicative quotes"
+      ],
+      [
+        "src/runtime/sources.test.ts",
+        "Astra scopes supplier terms and fences the original booking cutoff in SQLite"
+      ],
+      [
+        "src/runtime/sources.test.ts",
+        "Astra production pricing evaluates committed family quotes, budget fences and potential cards"
+      ]
+    ],
+    "risk": "Preserve observed currency, basis and supplier evidence; never present a pair, child, room or FX guess as a confirmed family total."
+  },
+  "recovery": {
+    "tests": [
+      [
+        "src/runtime/bootstrap.test.ts",
+        "local readiness, owner-only /start, saved session activation and signal-driven restart"
+      ],
+      [
+        "src/runtime/bootstrap.test.ts",
+        "startup failure after socket publication joins cleanup before returning"
+      ],
+      [
+        "src/runtime/hostConcurrency.test.ts",
+        "stop aborts and joins initial grammY getMe without starting polling"
+      ],
+      [
+        "src/runtime/hostConcurrency.test.ts",
+        "stop cancels the real getUpdates retry-after and joins offset confirmation"
+      ],
+      [
+        "src/runtime/lifecycle.test.ts",
+        "an in-flight checkpoint CAS finishes before SQLite closes after transport release"
+      ],
+      [
+        "src/runtime/parsingHost.test.ts",
+        "whole-post primary retries durably and delivers an unscaled Pattaya per-person quote through the host"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "15 parse claimant exits without settlement, durable raw reclaims and fences its old token"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "16 typed provider outage remains delayed while authorized structured ingest bypasses it"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "17 denied budget parks raw without provider work or a retry loop, explicit resume recovers"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "three parser activations preserve quota, lease and parked floors from the live predecessor"
+      ],
+      [
+        "src/services/travelPipeline.test.ts",
+        "ignored aborts settle deadlines, retain provider slots and let other lanes advance"
+      ],
+      [
+        "src/services/travelPipeline.test.ts",
+        "concurrent ticks share capacity and bounded stop aborts without settling a late parse"
+      ]
+    ],
+    "risk": "Recover interrupted work without double dispatch, keep unavailable providers and budgets out of tight loops, and join cancellation before closing resources."
+  },
+  "search": {
+    "tests": [
+      [
+        "src/bot/ux/index.test.ts",
+        "natural search saves only resolved route, flight and duration criteria after confirmation"
+      ],
+      [
+        "src/runtime/bot.test.ts",
+        "real grammY profile create, edit, copy and toggle with cross-connection CAS, durable dedupe and migration"
+      ],
+      [
+        "src/runtime/bot.test.ts",
+        "current sibling and historical versions stay exact through owner menus, favorites, compare and stale confirmation"
+      ],
+      [
+        "src/runtime/matching.test.ts",
+        "4–7 and 25 SQLite evaluates geography and independent scoped family quotes"
+      ],
+      [
+        "src/runtime/matching.test.ts",
+        "SQLite family budget uses a timely injected FX rate and reevaluates when the authority lacks one"
+      ],
+      [
+        "src/runtime/matching.test.ts",
+        "SQLite best uses evidenced hotel preferences while recent remains chronological"
+      ],
+      [
+        "src/runtime/miniApp.test.ts",
+        "Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mutations and no-store"
+      ],
+      [
+        "src/runtime/searchAi.test.ts",
+        "known geographic mismatch skips paid extraction, unknown and broad searches fail open, keywords only see destinations"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "19 profile CAS fences a prior evaluator, refreshes saved offers and supports owner queries"
+      ],
+      [
+        "src/services/sqliteTravelRuntime.test.ts",
+        "version and profile history exclude an ineligible edit and current queries sort unequal ranks"
+      ]
+    ],
+    "risk": "Save chat and Mini App searches with ownership and revision constraints, then evaluate geography, price timing and ranking in SQLite."
+  },
+  "tez": {
+    "tests": [
+      [
+        "src/runtime/productionSources.test.ts",
+        "source settings opt in strictly and require bounded public TEZ filters"
+      ],
+      [
+        "src/runtime/sources.test.ts",
+        "TEZ opt-in persists structured rows, fences other source/version pairs and recovers after a failed cycle and restart"
+      ],
+      [
+        "src/runtime/sources.test.ts",
+        "stopping aborts an active scheduled TEZ request before admission and closes the host"
+      ],
+      [
+        "src/runtime/sources.test.ts",
+        "persisted RUB budget recovers across failures, UTC rollover, repeated rates and SQLite restart"
+      ],
+      [
+        "src/runtime/sources.test.ts",
+        "Astra TEZ consent, DOB and single-room fences keep persisted composition evidence private"
+      ],
+      [
+        "src/sources/sources.test.ts",
+        "TEZ preserves observed group total and uses row composition, flags and allowlisted evidence"
+      ],
+      [
+        "src/sources/sources.test.ts",
+        "TEZ differentiates tour scope, external flights and provisional hotel signals"
+      ],
+      [
+        "src/runtime/sources.test.ts",
+        "TEZ shows scoped Phuket pair quotes for a two-room family across both search pages"
+      ],
+      [
+        "src/sources/sources.test.ts",
+        "TEZ validates strict queries and uses fixed endpoints with a shared retry budget"
+      ],
+      [
+        "src/sources/tez.admission.test.ts",
+        "TEZ aborts a stalled shared gate and a late resolution cannot dispatch or retry"
+      ]
+    ],
+    "risk": "Admit only verified structured rows with supported scope and eligible composition; keep DOB private and honor cancellation and retry boundaries."
+  }
+}

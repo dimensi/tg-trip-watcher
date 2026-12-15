@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { createHmac, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { openSQLiteTravelRuntime } from '../services/sqliteTravelRuntime';
+import { dryRunManualPaste } from '../sources/manual';
+import { createSQLiteBotPorts } from './botPorts';
+import { createMatchingRuntime } from './matching';
+import { createMiniApp, verifyMiniAppData } from './miniApp';
+import { captureStage1InlineLinks, createStage1HostPorts } from './parsing';
+
+const token = 'offline-fixture-token';
+const owner = 100;
+const clock = () => Date.UTC(2026,11,15);
+const origin = 'https://example.invalid';
+function sign(id: number, ms = clock(), extra: Record<string,string> = {}) {
+  const fields = { auth_date:String(Math.floor(ms/1000)), user:JSON.stringify({id,is_bot:false}),...extra };
+  const check = Object.entries(fields).sort(([a],[b])=>a < b ? -1 : 1).map(([key,value])=>key+'='+value).join('\n');
+  return new URLSearchParams({...fields,hash:createHmac('sha256',createHmac('sha256','WebAppData').update(token).digest())
+    .update(check).digest('hex')}).toString();
+}
+
+test('Mini App validates Telegram signature, exact owner, private chat and expiration', () => {
+  assert.equal(verifyMiniAppData(sign(owner),token,owner,clock()),true);
+  assert.equal(verifyMiniAppData(sign(owner,clock(),{signature:'telegram-signature'}),token,owner,clock()),true);
+  assert.equal(verifyMiniAppData(sign(owner+1),token,owner,clock()),false);
+  assert.equal(verifyMiniAppData(sign(owner,clock()-3600_001),token,owner,clock()),false);
+  assert.equal(verifyMiniAppData(sign(owner,clock()+60_000),token,owner,clock()),false);
+  assert.equal(verifyMiniAppData(sign(owner,clock(),{chat_type:'group'}),token,owner,clock()),false);
+  assert.equal(verifyMiniAppData(sign(owner,clock(),{user:'{"id":100,"is_bot":true}'}),token,owner,clock()),false);
+  assert.equal(verifyMiniAppData(sign(owner)+'&hash=123',token,owner,clock()),false);
+  assert.equal(verifyMiniAppData(sign(owner).replace('100','101'),token,owner,clock()),false);
+  assert.equal(verifyMiniAppData(sign(owner),'wrong-token',owner,clock()),false);
+});
+
+test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mutations and no-store', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'trip-mini-'));
+  const socketPath = join(dir,'http.sock');
+  let bound = true;
+  let configured = owner;
+  const stage1 = createStage1HostPorts();
+  const { pipeline, storage } = openSQLiteTravelRuntime(join(dir,'travel.sqlite'), {
+    ...createMatchingRuntime({ ...stage1.matching, clock }),
+    ...stage1.parsing,
+    clock,
+    delivery: { async send() { return assert.fail('Notifications are off for this search'); } },
+  });
+  pipeline.start();
+  const authorization = {ownerUserId:()=>owner,configuredChatId:()=>configured};
+  const local = {diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]})};
+  const ports = createSQLiteBotPorts(storage,authorization,local,clock);
+  const app = createMiniApp({url:origin,port:3000,menu:false},
+    {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',report:()=>''});
+  t.after(async()=>{await app.close();await pipeline.stop();storage.close();rmSync(dir,{force:true,recursive:true});});
+  await new Promise<void>((resolve,reject) => app.server.once('error',reject).listen(socketPath,resolve));
+  function send(path:string, data?:string, payload?:unknown, requestOrigin=origin) {
+    return new Promise<{status?:number;cache?:string;body:string}>((resolve,reject) => {
+      const req = request({socketPath, path, method:payload?'POST':'GET',
+        headers:{ ...(data ? {Authorization:'tma '+data} : {}),
+          ...(payload ? {'Content-Type':'application/json',Origin:requestOrigin} : {}) }}, response=>{
+        let body='';
+        response.setEncoding('utf8').on('data',chunk=>body+=chunk).on('end',()=>resolve({
+          status:response.statusCode,cache:response.headers['cache-control'],body,
+        }));
+      });
+      req.on('error',reject).end(payload ? JSON.stringify(payload) : undefined);
+    });
+  }
+  const asset = await send('/');
+  assert.equal(asset.status,200);
+  assert.match(asset.body,/Поездки/);
+  assert.equal(asset.cache,'no-store');
+  assert.equal((await send('/api/home')).status,401);
+  assert.equal((await send('/api/home',sign(owner+1))).status,401);
+  assert.equal((await send('/api/home',sign(owner,clock()-3600_001))).status,401);
+  const home = await send('/api/home',sign(owner));
+  assert.equal(home.status,200);
+  assert.equal(home.cache,'no-store');
+  assert.deepEqual(JSON.parse(home.body).best,{total:0,more:false});
+  const initial = JSON.parse(home.body);
+  assert.equal(initial.active,0);
+  assert.equal(Object.hasOwn(initial,'legacy'),false);
+  assert.equal(initial.profiles.length,0);
+  assert.equal(initial.sources,3);
+  assert.deepEqual(initial.searchDefaults.profile.hard.originIds,['LED']);
+  assert.equal(initial.searchDefaults.profile.notifications.mode.kind,'instant');
+  assert.equal(initial.searchDefaults.profile.showPotentialOffers,true);
+  const profile = {id:'family',hard:{},preferred:{},travelers:[{id:'adult',role:'adult' as const,
+    age:{kind:'age' as const,years:35,asOf:'2026-12-15'}}],rooms:[{id:'1',travelerIds:['adult']}],
+    notifications:{timeZone:'UTC',mode:{kind:'off' as const}}};
+  const create = {kind:'save-profile',requestId:randomUUID(),expectedRevision:null,
+    value:{profile,name:'Семья',enabled:true,instantExceptionalDeals:false}};
+  assert.equal((await send('/api/action',sign(owner),create)).status,200);
+  const mixed = JSON.parse((await send('/api/home',sign(owner))).body);
+  assert.equal(mixed.active,1);
+  assert.equal(mixed.profiles[0].name,'Семья');
+  bound=false;
+  assert.equal((await send('/api/home',sign(owner))).status,401);
+  bound=true;
+  configured=owner+1;
+  assert.equal((await send('/api/home',sign(owner))).status,401);
+  configured=owner;
+  const draft = {kind:'draft',text:'Хотим на Пхукет в начале весны в 2027, когда еще сезон не закончился, 1 младенец, 4 взрослых или 1 младенец + два взрослых + два взрослых, подешевле. Дата рождения 2026-10-01.'};
+  assert.equal((await send('/api/action',sign(owner+1),draft)).status,401);
+  assert.equal((await send('/api/action',sign(owner),draft)).status,503);
+
+  const update = {kind:'save-profile',requestId:randomUUID(),expectedRevision:mixed.profiles[0].revision,
+    value:{name:'Семья',enabled:true,instantExceptionalDeals:false,profile:{...profile,
+      hard:{originIds:['LED'],destinationIds:['HKT'],departureDates:{from:'2027-02-20',to:'2027-03-31'}},
+      travelers:[...profile.travelers,...['second','third','fourth'].map(id => ({id,role:'adult',age:{kind:'unknown'}})),
+        {id:'child',role:'child',age:{kind:'dob',dateOfBirth:'2026-10-01'}}],
+      rooms:[{id:'1',travelerIds:['adult','second','child']},{id:'2',travelerIds:['third','fourth']}],
+    }}};
+  assert.equal((await send('/api/action',sign(owner),update)).status,200);
+  const edited = JSON.parse((await send('/api/home',sign(owner))).body).profiles[0];
+  assert.deepEqual(edited.profile.travelers,update.value.profile.travelers);
+  assert.deepEqual(edited.profile.rooms,update.value.profile.rooms);
+  assert.deepEqual(edited.profile.hard,update.value.profile.hard);
+  update.expectedRevision = edited.revision;
+  update.requestId = randomUUID();
+  update.value.profile.hard.departureDates.to = '2027-02-19';
+  assert.notEqual((await send('/api/action',sign(owner),update)).status,200);
+  update.value.profile.hard.departureDates.to = '2027-03-15';
+  assert.equal((await send('/api/action',sign(owner),update)).status,200);
+  const reopened = JSON.parse((await send('/api/home',sign(owner))).body).profiles[0];
+  assert.deepEqual(reopened.profile.hard.departureDates,{from:'2027-02-20',to:'2027-03-15'});
+
+  const postedAt = new Date(clock()).toISOString();
+  const listing = (destination: string, messageId: string) => captureStage1InlineLinks(dryRunManualPaste({
+    revision: {post:{source:'manual',peerId:'1',messageId}},
+    text: `Тур: ${destination} из Петербурга; вылет 10.03.2027; 7 ночей; 98000 ₽ с человека`,
+    postedAt, observedAt:postedAt,
+  }));
+  pipeline.acceptMessage(listing('Пхукет','1'));
+  pipeline.acceptMessage(listing('Анталья','2'));
+  for (let tick = 0; tick < 10; tick++) await pipeline.tick();
+  const best = await send('/api/offers?view=best',sign(owner));
+  assert.equal(best.status,200);
+  const {items} = JSON.parse(best.body);
+  assert.equal(items.length,1);
+  assert.match(best.body,/Пхукет|HKT/u);
+  assert.doesNotMatch(best.body,/Анталья|AYT/u);
+
+  const change = {kind:'offer-disposition',disposition:'favorite',id:items[0].id,requestId:randomUUID()};
+  assert.equal((await send('/api/action',sign(owner),change,'https://elsewhere.invalid')).status,403);
+  assert.equal((await send('/api/action',sign(owner),change)).status,200);
+  const favorites = JSON.parse((await send('/api/offers?view=favorites',sign(owner))).body);
+  assert.deepEqual(favorites.items.map(({id}: {id: string})=>id),[items[0].id]);
+});

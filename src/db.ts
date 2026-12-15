@@ -1,67 +1,12 @@
-import Database from 'better-sqlite3';
-import { createLogger } from './logging/logger';
+import type Database from 'better-sqlite3';
+import { openStorage } from './storage/schema';
 import { ParsedTour, RawMessageContext, StoredTourRecord } from './types/tour';
-
-const logger = createLogger('db');
 
 export class TourDatabase {
   private readonly db: Database.Database;
 
   public constructor(dbPath: string) {
-    this.db = new Database(dbPath);
-    this.db.pragma('journal_mode = WAL');
-    this.migrate();
-  }
-
-  private migrate(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS tours (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        source_channel TEXT NOT NULL,
-        message_id INTEGER NOT NULL,
-        offer_index INTEGER NOT NULL DEFAULT 0,
-        raw_text TEXT NOT NULL,
-        parsed_json TEXT NOT NULL,
-        matched_filters INTEGER NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        UNIQUE(source_channel, message_id, offer_index)
-      );
-
-      CREATE TABLE IF NOT EXISTS sent_notifications (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        tour_id INTEGER NOT NULL,
-        sent_at TEXT NOT NULL DEFAULT (datetime('now')),
-        UNIQUE(tour_id),
-        FOREIGN KEY(tour_id) REFERENCES tours(id)
-      );
-    `);
-
-    const cols = this.db.prepare(`PRAGMA table_info(tours)`).all() as { name: string }[];
-    const hasOfferIndex = cols.some((c) => c.name === 'offer_index');
-    if (!hasOfferIndex) {
-      logger.info('Migrating tours: add offer_index for multi-offer messages');
-      this.db.exec('PRAGMA foreign_keys = OFF');
-      this.db.exec(`
-        CREATE TABLE tours_new (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          source_channel TEXT NOT NULL,
-          message_id INTEGER NOT NULL,
-          offer_index INTEGER NOT NULL DEFAULT 0,
-          raw_text TEXT NOT NULL,
-          parsed_json TEXT NOT NULL,
-          matched_filters INTEGER NOT NULL,
-          created_at TEXT NOT NULL DEFAULT (datetime('now')),
-          UNIQUE(source_channel, message_id, offer_index)
-        );
-        INSERT INTO tours_new (id, source_channel, message_id, offer_index, raw_text, parsed_json, matched_filters, created_at)
-        SELECT id, source_channel, message_id, 0, raw_text, parsed_json, matched_filters, created_at FROM tours;
-        DROP TABLE tours;
-        ALTER TABLE tours_new RENAME TO tours;
-      `);
-      this.db.exec('PRAGMA foreign_keys = ON');
-    }
-
-    logger.info('Database migration complete');
+    this.db = openStorage(dbPath);
   }
 
   public saveTour(

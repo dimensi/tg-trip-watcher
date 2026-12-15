@@ -28,16 +28,6 @@ export interface StoredTourRecord {
   created_at: string;
 }
 
-export interface TourFilters {
-  maxPrice?: number;
-  departureCities: string[];
-  arrivalCities: string[];
-  minNights?: number;
-  maxNights?: number;
-  dateFrom?: string;
-  dateTo?: string;
-}
-
 export interface BotNotificationPayload {
   chatId: string;
   text: string;

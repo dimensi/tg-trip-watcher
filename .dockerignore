@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!tsconfig.json
+!src/
+!src/**
+!assets/
+!assets/reports/
+!assets/reports/**
+!assets/mini-app/
+!assets/mini-app/**

@@ -1,0 +1,86 @@
+type Geo = { id: string; airport?: string };
+
+const countries: Record<string, string> = {
+  'TR': 'турция|турцию|турции|turkey',
+  'EG': 'египет|египте|египта|egypt',
+  'AE': 'оаэ|эмираты|эмиратов|uae',
+  'TH': 'таиланд|таиланда|таиланде|тайланд|тайланда|thailand',
+  'VN': 'вьетнам|вьетнама|вьетнаме|vietnam',
+  'RU': 'россия|россии|россию|russia',
+  'CN': 'китай|китая|китае|china|хайнань|хайнане|хайнаня',
+  'LK': 'шри-ланка|шри-ланки|шри-ланку|шри-ланке|sri lanka',
+  'TZ': 'танзания|танзанию|танзании|tanzania',
+  'MV': 'мальдивы|мальдив|maldives',
+  'GE': 'грузия|грузии|грузию|georgia',
+  'AM': 'армения|армении|армению|armenia',
+};
+
+const cities: Record<string, string> = {
+  MOW: 'москва|москвы|москву|москве|moscow|мск',
+  LED: 'санкт-петербург|санкт-петербурга|петербург|петербурга|питер|питера|спб|st petersburg',
+  KZN: 'казань|казани|kazan', SVX: 'екатеринбург|екатеринбурга|yekaterinburg',
+  KUF: 'самара|самары|самару|samara', OVB: 'новосибирск|новосибирска|novosibirsk',
+  IKT: 'иркутск|иркутска|irkutsk', MRV: 'минводы|минвод|минеральные воды|минеральных вод',
+  GOJ: 'нижний новгород|нижнего новгорода|nizhny novgorod',
+  SHA: 'шанхай|шанхае|шанхая|shanghai', ZNZ: 'занзибар|занзибаре|занзибара|zanzibar',
+  VVO: 'владивосток|владивостока|vladivostok', AER: 'сочи|sochi',
+  IST: 'стамбул|стамбула|стамбуле|istanbul',
+  AYT: 'анталья|анталия|антальи|анталии|анталью|анталию|antalya',
+  HKT: 'пхукет|пхукета|пхукете|phuket',
+  KBV: 'краби|krabi', USM: 'самуи|ко самуи|koh samui|ko samui', PYX: 'паттайя|паттайю|паттайе|pattaya',
+  BKK: 'бангкок|бангкока|бангкоке|bangkok', DXB: 'дубай|дубая|дубае|dubai',
+  AUH: 'абу-даби|abu dhabi', CAI: 'каир|каира|cairo',
+  SSH: 'шарм-эль-шейх|шарм-эль-шейхе|шарм-эль-шейха|sharm el sheikh',
+  HRG: 'хургада|хургады|хургаде|хургаду|hurghada',
+  TBS: 'тбилиси|tbilisi', EVN: 'ереван|еревана|yerevan',
+  BJS: 'пекин|пекина|пекине|beijing', SYX: 'санья|саньи|sanya',
+  LON: 'лондон|лондона|london', PAR: 'париж|парижа|paris',
+};
+
+const airports: Record<string, string> = {
+  SVO: 'MOW', VKO: 'MOW', DME: 'MOW', ZIA: 'MOW', LED: 'LED', KZN: 'KZN',
+  SVX: 'SVX', KUF: 'KUF', OVB: 'OVB', VVO: 'VVO', AER: 'AER',
+  IST: 'IST', SAW: 'IST', AYT: 'AYT', HKT: 'HKT', KBV: 'KBV', USM: 'USM', BKK: 'BKK', DMK: 'BKK',
+  DXB: 'DXB', DWC: 'DXB', AUH: 'AUH', CAI: 'CAI', SSH: 'SSH', HRG: 'HRG',
+  TBS: 'TBS', EVN: 'EVN', PEK: 'BJS', PKX: 'BJS', SYX: 'SYX',
+  LHR: 'LON', LGW: 'LON', CDG: 'PAR', ORY: 'PAR',
+};
+
+const aliases = new Map<string, string>();
+for (const [id, spellings] of Object.entries({ ...countries, ...cities })) {
+  for (const alias of spellings.split('|')) aliases.set(alias, id);
+}
+
+export function normalizeStage1Geo(raw: string, context: 'place' | 'route' = 'place'): Geo | undefined {
+  const place = raw.trim().toLowerCase().replaceAll('ё', 'е').replace(/\s+/g, ' ');
+  const name = aliases.get(place);
+  if (name) return { id: name };
+  const code = raw.trim();
+  if (context === 'route' && /^[A-Z]{3}$/.test(code) && Object.hasOwn(airports, code)) {
+    return { id: airports[code], airport: code };
+  }
+  if (/^[A-Z]{2,3}$/.test(code) && (Object.hasOwn(countries, code) || Object.hasOwn(cities, code))) {
+    return { id: code };
+  }
+  return undefined;
+}
+
+// Only mappings for resolved cities in this parser's finite vocabulary.
+const cityCountries: Readonly<Record<string, string>> = {
+  MOW: 'RU', LED: 'RU', KZN: 'RU', SVX: 'RU', KUF: 'RU', OVB: 'RU', VVO: 'RU', AER: 'RU',
+  IST: 'TR', AYT: 'TR', HKT: 'TH', KBV: 'TH', USM: 'TH', PYX: 'TH', BKK: 'TH', DXB: 'AE', AUH: 'AE',
+  CAI: 'EG', SSH: 'EG', HRG: 'EG', TBS: 'GE', EVN: 'AM', BJS: 'CN', SYX: 'CN',
+  LON: 'GB', PAR: 'FR', IKT: 'RU', MRV: 'RU', GOJ: 'RU', SHA: 'CN', ZNZ: 'TZ',
+};
+
+export function stage1CityWithinCountry(city: string, country: string): boolean {
+  return cityCountries[city] === country;
+}
+
+export function stage1GeoAliases(ids: readonly string[], includeCountryCities = true): string[] {
+  const selected = (id: string) => ids.includes(id) || (includeCountryCities && ids.includes(cityCountries[id]));
+  return [...Object.entries({ ...countries, ...cities }).flatMap(([id, names]) => selected(id) ? names.split('|') : []),
+    ...Object.entries(airports).flatMap(([airport, city]) => selected(city) ? [airport] : [])];
+}
+export const stage1ForeignDestinations = Object.keys({ ...countries, ...cities })
+  .filter(id => id !== 'RU' && cityCountries[id] !== 'RU');

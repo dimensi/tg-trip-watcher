@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { createLogger } from '../logging/logger';
+import { getTelegramOwnerUserId } from './env';
 
 const logger = createLogger('json-config');
 
@@ -18,38 +19,29 @@ const configSchema = z.object({
     maxInputChars: z.number().default(4000),
     maxCostUsd: z.number().default(0.03),
   }).default({ model: 'openai/gpt-4o-mini', timeoutMs: 15000, maxRetries: 3, maxInputChars: 4000, maxCostUsd: 0.03 }),
-  filters: z.object({
-    maxPrice: z.number().optional(),
-    departureCities: z.array(z.string()).default([]),
-    arrivalCities: z.array(z.string()).default([]),
-    minNights: z.number().optional(),
-    maxNights: z.number().optional(),
-    dateFrom: z.string().optional(),
-    dateTo: z.string().optional(),
-  }).default({ departureCities: [], arrivalCities: [] }),
 });
 
 export type JsonConfig = z.infer<typeof configSchema>;
 
-const CONFIG_PATH = path.resolve(process.env.CONFIG_PATH ?? './data/config.json');
+let configPath: string;
 
 type ConfigListener = (config: JsonConfig) => void;
-const listeners: ConfigListener[] = [];
+const listeners = new Set<ConfigListener>();
 
 let current: JsonConfig;
 
 const readConfigFile = (): JsonConfig => {
-  const dir = path.dirname(CONFIG_PATH);
+  const dir = path.dirname(configPath);
   fs.mkdirSync(dir, { recursive: true });
 
-  if (!fs.existsSync(CONFIG_PATH)) {
+  if (!fs.existsSync(configPath)) {
     const defaults = configSchema.parse({});
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(defaults, null, 2), 'utf8');
-    logger.info({ path: CONFIG_PATH }, 'Created default config file');
+    fs.writeFileSync(configPath, JSON.stringify(defaults, null, 2), 'utf8');
+    logger.info({ path: configPath }, 'Created default config file');
     return defaults;
   }
 
-  const raw = fs.readFileSync(CONFIG_PATH, 'utf8');
+  const raw = fs.readFileSync(configPath, 'utf8');
   const parsed = JSON.parse(raw);
   return configSchema.parse(parsed);
 };
@@ -59,7 +51,7 @@ const reload = (): void => {
     const next = readConfigFile();
     current = next;
     for (const listener of listeners) {
-      listener(current);
+      listener(getJsonConfig());
     }
     logger.info('Config reloaded');
   } catch (error) {
@@ -68,33 +60,45 @@ const reload = (): void => {
 };
 
 export const initJsonConfig = (): JsonConfig => {
+  configPath = path.resolve(process.env.CONFIG_PATH ?? './data/config.json');
   current = readConfigFile();
-  return current;
+  return getJsonConfig();
 };
 
-export const getJsonConfig = (): JsonConfig => current;
+// Preserve the on-disk binding for explicit migration while consumers see only a verified recipient.
+export const getStoredChatId = (): number | null => current?.chatId ?? null;
+
+export const getJsonConfig = (): JsonConfig => {
+  if (!current || current.chatId === getTelegramOwnerUserId()) return current;
+  return { ...current, chatId: null };
+};
 
 export const updateJsonConfig = (updater: (draft: JsonConfig) => void): JsonConfig => {
   const clone = structuredClone(current);
   updater(clone);
   const validated = configSchema.parse(clone);
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(validated, null, 2), 'utf8');
+  fs.writeFileSync(configPath, JSON.stringify(validated, null, 2), 'utf8');
   current = validated;
   for (const listener of listeners) {
-    listener(current);
+    listener(getJsonConfig());
   }
-  return current;
+  return getJsonConfig();
 };
 
-export const onConfigChange = (listener: ConfigListener): void => {
-  listeners.push(listener);
+export const onConfigChange = (listener: ConfigListener): (() => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
 };
 
-export const watchConfigFile = (): void => {
+export const watchConfigFile = (): (() => void) => {
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  fs.watch(CONFIG_PATH, () => {
+  const watcher = fs.watch(configPath, () => {
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => reload(), 300);
   });
-  logger.info({ path: CONFIG_PATH }, 'Watching config file for changes');
+  logger.info({ path: configPath }, 'Watching config file for changes');
+  return () => {
+    watcher.close();
+    if (debounceTimer) clearTimeout(debounceTimer);
+  };
 };

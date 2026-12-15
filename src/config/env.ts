@@ -1,27 +1,25 @@
-import dotenv from 'dotenv';
-
-dotenv.config();
-
 const required = (name: string): string => {
   const value = process.env[name];
-  if (!value) {
-    throw new Error(`Missing required environment variable: ${name}`);
-  }
+  if (!value?.trim()) throw new Error(`Missing required environment variable: ${name}`);
   return value;
 };
 
-const requiredInt = (name: string): number => {
-  const raw = required(name);
-  const n = Number(raw);
-  if (!Number.isFinite(n) || !Number.isInteger(n) || n <= 0) {
-    throw new Error(`Environment variable ${name} must be a positive integer, got: ${JSON.stringify(raw)}`);
-  }
-  return n;
+const positiveId = (raw: string | undefined): number | null => {
+  if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
 };
 
+export const getTelegramOwnerUserId = (): number | null =>
+  positiveId(process.env.TELEGRAM_OWNER_USER_ID);
+
 export const envConfig = {
-  telegramApiId: requiredInt('TELEGRAM_API_ID'),
-  telegramApiHash: required('TELEGRAM_API_HASH'),
-  botToken: required('BOT_TOKEN'),
-  openRouterApiKey: required('OPENROUTER_API_KEY'),
+  get telegramApiId(): number {
+    const value = positiveId(required('TELEGRAM_API_ID'));
+    if (value === null) throw new Error('TELEGRAM_API_ID must be a positive safe integer');
+    return value;
+  },
+  get telegramApiHash(): string { return required('TELEGRAM_API_HASH'); },
+  get botToken(): string { return required('BOT_TOKEN'); },
+  get openRouterApiKey(): string { return required('OPENROUTER_API_KEY'); },
 };

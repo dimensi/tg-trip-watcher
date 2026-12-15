@@ -49,7 +49,7 @@ export function tezAlerts(db: Database.Database) {
       const rows = db.prepare('SELECT kind,target FROM tez_ignores WHERE owner=?').all(owner) as
         { kind: IgnoreScope; target: string }[];
       const ignored = new Set(rows.map(({ kind, target }) => `${kind}:${target}`));
-      return (quote: TezQuote) => ignored.has(`hotel:${quote.hotel}`) || ignored.has(`tour:${quote.tour}`);
+      return (quote: Pick<TezQuote, 'hotel' | 'tour'>) => ignored.has(`hotel:${quote.hotel}`) || ignored.has(`tour:${quote.tour}`);
     },
     action(owner: string, token: string, scope?: IgnoreScope, undo = false): TezQuote | undefined {
       const alert = db.prepare("SELECT quote FROM tez_alerts WHERE owner=? AND token=? AND state='submitted'")

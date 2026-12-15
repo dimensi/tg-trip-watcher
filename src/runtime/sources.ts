@@ -160,7 +160,8 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
   let stopPromise: ReturnType<typeof host.stop> | undefined;
   type ProfileRef = Pick<StoredProfile, 'profileId' | 'revision'>;
   type SearchJob = { query: ReturnType<typeof TezQuerySchema.parse>; profiles: ProfileRef[] };
-  type QueryOutcome = { time: number; status: 'ошибка' | 'нет данных' | 'частично' | 'ответ получен'; exact: boolean };
+  type QueryOutcome = { time: number; status: 'ошибка' | 'нет данных' | 'частично' | 'ответ получен';
+    exact: Pick<NonNullable<ReturnType<typeof tezQuote>>, 'hotel' | 'tour'>[] };
   const coverage = new Map<string, Map<string, QueryOutcome>>();
   const profileKey = ({ profileId, revision }: ProfileRef) => JSON.stringify([profileId, revision]);
   const freshOutcome = (row: ProfileRef, query: SearchJob['query']) => {
@@ -236,8 +237,13 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
         const dispatchTime = clock();
         if (!current(row) || store.ignores(ownerId)(quote) || quote.checkIn < new Date(dispatchTime).toISOString().slice(0, 10)
           || deferQuiet(dispatchTime, [policy]) !== undefined || !store.submit(ownerId, alert, dispatchTime)) continue;
-        const result = await sendTezAlert(bot.api, send, ownerId, quote.hotel, tezAlertText(quote, latest.rooms.length, latest.travelers.length),
-          alert.token, png, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), () => new Date(clock()));
+        const result = await sendTezAlert(bot.api, send, ownerId, quote.hotel, tezAlertText(quote, latest.rooms.length, tezFamilyParty(latest)),
+          alert.token, png, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), () => new Date(clock()), () => {
+            if (!current(row)) return false;
+            const binding = host.owner.tezContext();
+            return binding?.ownerId === ownerId && !binding.store.ignores(ownerId)(quote)
+              && quote.checkIn >= new Date(clock()).toISOString().slice(0, 10) && deferQuiet(clock(), [policy]) === undefined;
+          });
         count(`tez-alert-${result.status}`);
         if (!available()) return;
         if (result.status !== 'receipt' && result.acceptance === 'rejected') {
@@ -262,7 +268,10 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
   }
 
   function indicativeQueries(row: ProfileRef, queries: SearchJob['query'][]) {
-    const replaced = new Set(queries.filter(query => query.familyParty && freshOutcome(row, query)?.exact)
+    const state = host.owner.tezContext();
+    if (!state) return [];
+    const ignores = state.store.ignores(state.ownerId);
+    const replaced = new Set(queries.filter(query => query.familyParty && freshOutcome(row, query)?.exact.some(quote => !ignores(quote)))
       .map(query => tezQueryScope({ ...query, familyParty: undefined, accommodationId: 2 })));
     return queries.filter(query => isTezIndicative(query) && !replaced.has(tezQueryScope(query)));
   }
@@ -289,7 +298,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
         : plan.clipped || results.length < plan.queries.length || errors || results.some(result => result.status === 'частично')
           ? 'частичное' : results.every(result => result.status === 'нет данных') ? 'нет данных' : 'окна запрошены';
     const missingPlacement = plan.placement.length > 0
-      || plan.queries.some(query => query.familyParty && !freshOutcome(row, query)?.exact);
+      || plan.queries.some(query => query.familyParty && !freshOutcome(row, query)?.exact.length);
     const details = results.slice(0, summary ? 0 : 12).map(({ query, status }) => {
       const cities: Record<number, string> = { 345: 'Москва', 521: 'Санкт-Петербург' };
       const countries: Record<number, string> = { 1104: 'Турция', 5732: 'Египет', 5733: 'Испания', 12695: 'Таиланд' };
@@ -308,6 +317,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
       ...(!summary && results.length > details.length ? [`Других запросов: ${results.length - details.length}.`] : []),
       ...(!queries.length ? [] : [
         'Ориентир за 2 взрослых, 1 номер. Заезд — не дата вылета. Аэропорты, пересадки, багаж, наличие и соответствие бюджету вашей группы не подтверждены.',
+        ...(!summary && quotes.length > 6 ? [`Показано 6 из ${quotes.length} котировок.`] : []),
         ...(quotes.length ? quotes.slice(0, summary ? 1 : 6).map(({ name, resort, checkIn, nights, price, external, observedAt, url }) =>
           `${name} · ${resort ?? 'Таиланд · курорт не подтверждён'}\nЗаезд ${checkIn} · ${nights} ноч. · ${price.amount} ${price.currency}`
           + ` · ${tezPriceCaveat(external)} · ${observedAt.slice(0, 16).replace('T', ' ')} UTC\n${url}`)
@@ -344,13 +354,25 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
       .filter(row => row.data.kind === 'native' && row.data.preferences?.enabled !== false);
     const active = new Set(rows.map(profileKey));
     for (const key of coverage.keys()) if (!active.has(key)) coverage.delete(key);
-    pendingSearches = pendingSearches.flatMap(({ query, profiles }) => {
-      const remaining = profiles.filter(row => active.has(profileKey(row)));
-      if (!remaining.length || query.before < date) return [];
-      if (query.after >= date) return [{ query, profiles: remaining }];
-      count('search-page-replanned');
-      return [{ query: { ...query, after: date }, profiles: remaining }];
-    });
+    const replans = new Map<string, ReturnType<typeof tezQueries>>();
+    for (const { query, profiles } of pendingSearches) {
+      for (const row of profiles) {
+        const key = profileKey(row);
+        if (!active.has(key)) continue;
+        if (query.after >= date) { add(query, row); continue; }
+        const profile = current(row);
+        if (!profile) continue;
+        const plan = replans.get(key) ?? tezQueries(profile, date, filters, enabled.familyAccommodations);
+        replans.set(key, plan);
+        if (plan.status !== 'planned') continue;
+        const next = plan.queries.find(candidate => candidate.cityId === query.cityId && candidate.countryId === query.countryId
+          && candidate.tourId === query.tourId && candidate.accommodationId === query.accommodationId
+          && candidate.nightsMin === query.nightsMin
+          && (query.countryId !== 12695 || candidate.before === query.before));
+        if (next) { add(next, row); count('search-page-replanned'); }
+      }
+    }
+    pendingSearches = [...jobs.values()];
     if (pendingSearches.length === 0) {
       rows.sort((a, b) => a.profileId < b.profileId ? -1 : a.profileId > b.profileId ? 1 : 0);
       const next = rows.findIndex(row => afterProfile === undefined || row.profileId > afterProfile);
@@ -394,7 +416,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
         },
       });
       const attemptsBefore = requests.attempts;
-      const record = (status: QueryOutcome['status'], exact = false) => {
+      const record = (status: QueryOutcome['status'], exact: QueryOutcome['exact'] = []) => {
         const time = clock();
         for (const row of profiles) {
           if (!current(row)) continue;
@@ -456,10 +478,17 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
           entries = best ? [best.entry] : [];
         }
         if (indicative && !entries.length) count('no-eligible-indicative-row');
-        const exact = Boolean(profile && mapped.entries.some(({ message, result }) => result.status === 'partial'
-          && result.candidates.some(candidate => candidate.terms.tripType === 'package' && candidate.terms.quote?.period === 'stay'
-            && candidate.terms.originId && candidate.terms.destinationId
-            && message.structuredFacts?.['hotel.reportedAvailability'] === 'available' && matchesTezStay(candidate, profile))));
+        const exact = profile ? mapped.entries.flatMap(({ message, result }) => {
+          const facts = message.structuredFacts ?? {};
+          if (result.status !== 'partial' || facts['hotel.reportedAvailability'] !== 'available') return [];
+          return result.candidates.flatMap(candidate => {
+            const { terms } = candidate;
+            if (terms.tripType !== 'package' || terms.quote?.period !== 'stay' || !terms.originId || !terms.destinationId
+              || !matchesTezStay(candidate, profile)) return [];
+            const quote = tezQuote(candidate, facts, message.observedAt);
+            return quote ? [{ hotel: quote.hotel, tour: quote.tour }] : [];
+          });
+        }) : [];
         record(mapped.moreResults === true || mapped.rows > 0 && (mapped.moreResults === 'unknown' || mapped.issues.length > 0)
           ? 'частично' : eligibleRowsCount ? 'ответ получен' : 'нет данных', exact);
         for (const { message, result } of entries) {
@@ -478,15 +507,17 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
           }
         }
       } catch {
-        if (requests.attempts > attemptsBefore) requests.failed++;
-        if (eligible()) record('ошибка');
-        count(eligible() ? 'search-failed' : 'search-revoked');
+        const dispatched = requests.attempts > attemptsBefore;
+        if (dispatched) requests.failed++;
+        if (!eligible()) count('search-revoked');
+        else if (!dispatched) count('search-not-dispatched');
+        else { record('ошибка'); count('search-failed'); }
       }
     }
     if (requests.attempts) lastRequests = requests;
     await notifyIndicative(date, count);
     return { status: available() ? 'ran' : signal.aborted ? 'stopped' : 'unavailable',
-      coverage: batch.length ? 'bounded' : 'none', outcomes };
+      coverage: requests.attempts ? 'bounded' : 'none', outcomes };
   }
 
   function runNow(): Promise<SourceReport> {

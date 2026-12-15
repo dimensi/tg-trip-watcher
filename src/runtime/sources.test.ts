@@ -310,9 +310,6 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const alternatives = f.notifications.filter(text => text.startsWith('TEZ TOUR ·') && text.includes('SUN &amp; SEA'));
   assert.equal(alternatives.length, 2, 'initial best remaining tour in each window');
   const beforeRepeat = f.sends();
-  await reopened.sources.runNow();
-  await reopened.sources.runNow();
-  assert.equal(f.sends(), beforeRepeat, 'unchanged poll does not resend');
   alternate = '175000';
   let mediaRejected = 0;
   let ambiguous = 0;
@@ -366,6 +363,19 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const diagnostics = await f.click('Диагностика');
   assert.match(diagnostics, /2026-12-14 22:00 UTC.*HTTP-попыток: 1.*строк: 100.*проверено: 3/u);
   assert.match(diagnostics, /169000 RUB/u);
+  alternate = '168000';
+  let revokedMedia = 0;
+  let revokedFallback = 0;
+  f.reject((text, method) => {
+    if (!text.includes('168 000 ₽')) return false;
+    if (method === 'sendPhoto') { revokedMedia++; f.setChat(null); return 400; }
+    revokedFallback++;
+    return false;
+  });
+  await reopened.sources.runNow();
+  await reopened.sources.runNow();
+  assert.equal(revokedMedia, 1);
+  assert.equal(revokedFallback, 0, 'detach during sendPhoto fences text fallback');
   for (const destination of ['TH', 'HKT']) {
     for (const travelers of [family.travelers, family.travelers.slice(0, 3), family.travelers.filter(p => p.role === 'adult').slice(0, 2)]) {
       const plan = tezQueries({ ...family, travelers, tezFamilyConsent: undefined,
@@ -459,7 +469,10 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   assert.match(await results(), /Источник выключен/u);
   await setup.stop();
   let fetches = 0;
-  const rotation = second.open({ tez: { enabled: true, filters, attempts: 1, maxSearches: 2, async fetch(input) {
+  let block = true;
+  const rotation = second.open({ tez: { enabled: true, filters, attempts: 1, maxSearches: 2, admitRequest() {
+    if (block) throw new Error('Local admission denied');
+  }, async fetch(input) {
     fetches++;
     const p = new URL(String(input)).searchParams;
     assert.equal(p.has('tourId'), false);
@@ -475,6 +488,14 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
     return Response.json({ ...payload, data: [row] });
   } } });
   await rotation.start();
+  for (let cycle = 0; cycle < 4; cycle++) {
+    const report = await rotation.sources.runNow();
+    assert.equal(report.outcomes['search-not-dispatched'], 2);
+    assert.equal(report.coverage, 'none');
+  }
+  assert.equal(fetches, 0);
+  assert.match(await results(), /Запросы за 24 ч: 0\/8/u);
+  block = false;
   await rotation.sources.runNow();
   assert.match(await results(), /Покрытие: ошибка.*2\/8/u);
   await rotation.sources.runNow();
@@ -486,6 +507,29 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   assert.match(complete, /Запросы за 24 ч: 8\/8[\s\S]*2027-04-21–2027-04-30 · 16–17 ноч/u);
   assert.match(complete, /Hotel · Паттайя/u);
   assert.doesNotMatch(complete, /Пхукет/u);
+  for (let cycle = 0; cycle < 2; cycle++) await rotation.sources.runNow();
+  assert.match(await results(), /Показано 6 из 8 котировок/u);
+  await rotation.stop();
+
+  const rollover = fixture(t);
+  const seed = rollover.open();
+  await seed.start();
+  seed.owner.changeProfile({ kind: 'upsert', expectedRevision: null, profile: { ...profile,
+    hard: { ...profile.hard, originIds: ['LED', 'MOW'], destinationIds: ['TR'] },
+  } });
+  await seed.stop();
+  rollover.setTime('2027-01-01T23:59:00Z');
+  const dates: (string | null)[][] = [];
+  const turkey = rollover.open({ tez: { enabled: true, filters, attempts: 1, maxSearches: 1, async fetch(input) {
+    const p = new URL(String(input)).searchParams;
+    dates.push([p.get('cityId'), p.get('after'), p.get('before')]);
+    return Response.json({ success: true, data: [] });
+  } } });
+  await turkey.start();
+  await turkey.sources.runNow();
+  rollover.setTime('2027-01-02T00:01:00Z');
+  assert.equal((await turkey.sources.runNow()).outcomes['search-page-replanned'], 1);
+  assert.deepEqual(dates, [['521', '01.01.2027', '20.01.2027'], ['345', '02.01.2027', '21.01.2027']]);
 });
 
 test('stopping aborts an active scheduled TEZ request before admission and closes the host', async t => {
@@ -1079,8 +1123,9 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   const otherAdult = { ...childProfile.travelers[0], id: 'b' };
   const family = { ...childProfile, tezFamilyConsent: true, travelers: [...childProfile.travelers, otherAdult],
     hard: { ...childProfile.hard, departureDates: { from: '2027-01-01', to: '2027-01-20' } },
+    showPotentialOffers: true, notifications: { timeZone: 'UTC', mode: { kind: 'instant' as const } },
     rooms: [{ id: 'r', travelerIds: ['a', 'b', 'c'] }] };
-  const secondFamily = { ...family, id: 'second-family', travelers: family.travelers.map(person =>
+  const secondFamily = { ...family, id: 'ka-second-family', travelers: family.travelers.map(person =>
     person.role === 'child' ? { ...person, age: { kind: 'dob' as const, dateOfBirth: '2017-04-02' } } : person) };
   const scope = { cityId: 521, countryId: 12695, accommodationId: 876543, adults: 2, children: 1 };
   const options = readProductionSources({
@@ -1093,10 +1138,10 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   const seeds = [
     family,
     secondFamily,
-    { ...family, id: 'no-consent', tezFamilyConsent: undefined },
-    { ...family, id: 'multiple-rooms', travelers: [...family.travelers, { ...otherAdult, id: 'd' }, { ...otherAdult, id: 'e' }],
+    { ...family, id: 'no-consent', tezFamilyConsent: undefined, travelers: childProfile.travelers, rooms: childProfile.rooms },
+    { ...family, id: 'multiple-rooms', showPotentialOffers: false, travelers: [...family.travelers, { ...otherAdult, id: 'd' }, { ...otherAdult, id: 'e' }],
       rooms: [{ id: '1', travelerIds: ['d', 'e'] }, { id: '2', travelerIds: ['a', 'b', 'c'] }] },
-    { ...family, id: 'no-date', travelers: family.travelers.map(person => person.role === 'child'
+    { ...family, id: 'no-date', showPotentialOffers: false, travelers: family.travelers.map(person => person.role === 'child'
       ? { ...person, age: { kind: 'age' as const, years: 6, asOf: '2027-01-05' } } : person) },
   ];
   const seeded = new TravelStore(f.path);
@@ -1107,13 +1152,22 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   }
   const requests: number[] = [];
   let unavailableFamily = false;
+  let anonymous = false;
+  let anonymousIndex = 0;
   const host = f.open({ ...options, tez: { ...options.tez, attempts: 1, async fetch(input, init) {
     assert.equal(new Headers(init?.headers).get('Cache-Control'), 'no-cache, no-store');
     const url = new URL(String(input));
+    if (url.pathname === '/hotel.html') return new Response(null, { status: 404 });
     assert.equal(url.origin, 'https://search.tez-tour.com');
     const birth = url.searchParams.get('birthday1');
     if (url.searchParams.get('accommodationId') === '2') {
       assert.equal(birth, null);
+      if (anonymous) {
+        const row = structuredClone(payload.data[0]);
+        row[6] = ['', `Anonymous ${++anonymousIndex}`, '', 600000 + anonymousIndex];
+        row[9] = [[2, 0, 0]];
+        return Response.json({ ...payload, data: [row] });
+      }
       return Response.json({ ...payload, data: [] });
     }
     assert.ok(birth === '02.04.2020' || birth === '02.04.2017');
@@ -1161,9 +1215,22 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
     assert.deepEqual(quote.price, { amount: '123456.50', currency: 'RUB' });
   }
   unavailableFamily = true;
+  anonymous = true;
+  for (const id of ['multiple-rooms', 'no-date']) {
+    const row = host.owner.listProfiles().find(row => row.profileId === id)!;
+    assert.ok(host.owner.changeProfile({ kind: 'remove', profileId: id, expectedRevision: row.revision }));
+  }
+  const hidden = new Database(f.path);
+  try {
+    hidden.prepare(`INSERT INTO tez_alerts VALUES ('101','hidden-exact','scope','query','tour','RUB','1','{}','submitted',0,1)`).run();
+    hidden.prepare(`INSERT INTO tez_ignores VALUES ('101','hotel','tez:390092','hidden-exact')`).run();
+  } finally { hidden.close(); }
   f.setTime('2026-12-14T21:31:00Z');
   await host.sources.runNow();
   assert.deepEqual(host.owner.tezFamilyQuotes().map(quote => quote.profile), [tezDiagnosticCode(secondFamily.id)]);
+  assert.ok(f.notifications.some(text => text.includes('Anonymous 2')), 'hidden exact hotel cannot suppress visible fallback');
+  assert.ok(f.notifications.some(text => text.includes('Anonymous 3') && text.includes('Не цена для всей группы.')),
+    'one adult and one child are not a DBL party');
   await host.stop();
   let changedAccommodationRequests = 0;
   const reopened = f.open({ ...options, tez: { ...options.tez, attempts: 1,

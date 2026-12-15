@@ -19,19 +19,19 @@ export const tezPriceCaveat = (external: boolean) => external
 
 export const tezTwoRoomsUnavailable = 'Расчёт на два номера недоступен.';
 
-export function tezAlertText(quote: TezQuote, rooms: number, travelers: number): string {
+export function tezAlertText(quote: TezQuote, rooms: number, { adults, children }: { adults: number; children: number }): string {
   const route = [quote.origin, quote.resort ?? 'Таиланд · курорт не подтверждён'].filter(Boolean).join(' → ');
   const accommodation = [tezMeal(quote), quote.room].filter(Boolean).join(' · ');
   return `TEZ TOUR · ${escapeHtml(route)}\n${telegramHtmlLink(quote.url, quote.name)}\n`
     + `Заезд ${tezStay(quote)} · ${tezPrice(quote.price)}\n${escapeHtml(accommodation)}\n`
     + 'Ориентир за 2 взрослых, 1 номер.'
-    + (travelers !== 2 || rooms !== 1 ? ' Не цена для всей группы.' : '')
+    + (adults !== 2 || children !== 0 || rooms !== 1 ? ' Не цена для всей группы.' : '')
     + (rooms > 1 ? ` ${tezTwoRoomsUnavailable}` : '') + `\n${tezPriceCaveat(quote.external)}\n`
     + 'Заезд — не дата вылета. Наличие и итоговую стоимость уточняйте.';
 }
 
 export async function sendTezAlert(api: Api, send: TelegramSendMethod, ownerId: string, hotel: string, text: string,
-  token: string, png: Buffer | undefined, signal: AbortSignal, now: () => Date) {
+  token: string, png: Buffer | undefined, signal: AbortSignal, now: () => Date, canFallback: () => boolean) {
   const keyboard = tezAlertKeyboard(hotel, token);
   const message = { text, reply_markup: { inline_keyboard: keyboard } };
   if (png) {
@@ -48,7 +48,7 @@ export async function sendTezAlert(api: Api, send: TelegramSendMethod, ownerId: 
         return { body: { ok: false, error_code: error.error_code, parameters: error.parameters } };
       }
     }, signal, now);
-    if (!mediaRejected || result.status !== 'terminal' || result.acceptance !== 'rejected') return result;
+    if (!mediaRejected || result.status !== 'terminal' || result.acceptance !== 'rejected' || !canFallback()) return result;
   }
   return sendTelegramOnce(ownerId, message, send, signal, now);
 }

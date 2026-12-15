@@ -177,6 +177,12 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   assert.equal(configured, null);
   await instance.command('/start');
   assert.equal(configured, owner.id);
+  assert.match(sends.at(-1)!.message.text, /Активные поиски: 0\nПрежний фильтр: включён/);
+  await instance.press('Мои поиски');
+  assert.match(sends.at(-1)!.message.text, /Макс. цена: 120 ₽/);
+  assert.match(sends.at(-1)!.message.text, /Города вылета: Казань/);
+  assert.match(sends.at(-1)!.message.text, /\/filters/);
+  assert.doesNotMatch(sends.at(-1)!.message.text, /Профилей пока нет/);
   channels = ['@fixture_channel'];
   await instance.command('/reload');
   assert.deepEqual(resolutions, channels);
@@ -192,6 +198,12 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   assert.deepEqual(instance.host.owner.listProfiles()[0]?.data, { kind: 'legacy', filters, notifications: 'instant' });
   assert.ok(instance.host.owner.changeProfile({ kind: 'upsert', profile, expectedRevision: null }));
   assert.ok(instance.host.owner.changeProfile({ kind: 'upsert', profile: budgetProfile, expectedRevision: null }));
+  await instance.command('/travel');
+  assert.match(sends.at(-1)!.message.text, /Активные поиски: 2\nПрежний фильтр: включён/);
+  assert.match(sends.at(-1)!.message.text, /Каналы мониторинга: 2/);
+  await instance.press('Мои поиски');
+  assert.match(sends.at(-1)!.message.text, /Прежний фильтр: включён/);
+  assert.ok(sends.at(-1)!.message.reply_markup?.inline_keyboard.flat().some(button => button.text === '● family'));
   instance.host.ingest.acceptMessage(raw());
   const notification = () => sends.find(({ message }) => message.reply_markup?.inline_keyboard?.flat()
     .some(button => 'callback_data' in button && button.text.includes('избранное')));

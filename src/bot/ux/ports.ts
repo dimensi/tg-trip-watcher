@@ -7,6 +7,11 @@ export interface BotUxActor {
   readonly chatId: number;
 }
 
+export interface SearchOverview {
+  active: number;
+  legacy?: { active: boolean; conditions: string };
+}
+
 export interface ProfileSettings {
   readonly name: string;
   readonly enabled: boolean;
@@ -96,6 +101,7 @@ export interface BotUxPorts<Projection = OfferCard> {
     configuredChatId(): number | null;
   };
   readonly profiles: {
+    overview?(actor: BotUxActor): SearchOverview;
     list(actor: BotUxActor, page: PageRequest): Promise<Page<SavedProfile>>;
     get(actor: BotUxActor, id: string): Promise<SavedProfile | null>;
   };

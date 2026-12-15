@@ -177,6 +177,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
   const attachment = createBotRuntimeAttachment(bot, {
     authorization, clock, pipeline: options.pipeline, runInteractive, reportDatabasePath: databasePath, openAiCosts: options.openAiCosts,
     searchAi: options.searchAi, miniApp: options.miniApp, monitoring: (): boolean => lifecycle.health().source.monitoring,
+    sourceCount: (): number => new Set(desiredChannels().map(alias => alias.toLowerCase().replace(/^@/, ''))).size,
     monitoringText: (): string => {
       const source = lifecycle.health().source;
       return source.monitoring ? '✅ Мониторинг запущен.' : source.attached ? 'Telegram подключён.'

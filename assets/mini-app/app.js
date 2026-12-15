@@ -46,7 +46,8 @@ function summary() {
   const count = item => item.total + (item.more ? '+' : '');
   return block('Сводка',
     display('Активные поиски: ' + home.active),
-    display('Источники: ' + home.sources),
+    home.legacy ? display('Прежний фильтр: ' + (home.legacy.active ? 'включён' : 'выключен')) : null,
+    display('Каналы мониторинга: ' + home.sources),
     display('Лучшие предложения: ' + count(home.best) + ' · Избранное: ' + count(home.favorites)),
     row(button('Создать поиск',chooseSearch,true),button('Лучшие предложения',() => navigate('offers'))));
 }
@@ -67,7 +68,10 @@ async function navigate(tab) {
 }
 function listSearches() {
   content.replaceChildren(el('h2',{},'Мои поиски'),button('Создать поиск',chooseSearch,true));
-  if (!home.profiles.length) content.append(display('Поисков пока нет. Создайте первый, чтобы получать подходящие предложения.'));
+  if (home.legacy) content.append(block('Прежний фильтр',
+    display(home.legacy.active ? 'Включён' : 'Выключен'),display(home.legacy.conditions),
+    display('В чате с ботом: /filters для просмотра. Для изменения используйте /setprice, /nights, /dates, /addcity, /rmcity, /addarrcity и /rmarrcity.')));
+  if (!home.profiles.length && !home.legacy) content.append(display('Поисков пока нет. Создайте первый, чтобы получать подходящие предложения.'));
   for (const saved of home.profiles) {
     content.append(el('article',{},el('h3',{},saved.name),
       display((saved.enabled ? 'Включён' : 'Выключен') + ' · ' + (saved.profile.hard.destinationIds?.join(', ') || 'Любые направления')),

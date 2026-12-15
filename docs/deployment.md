@@ -35,7 +35,9 @@ only the full SHA tag. It leaves `latest` and the main deployment flow untouched
 
 Set `TRIP_MINI_APP_URL` to the LAN HTTPS origin and `TRIP_MINI_APP_PORT` to
 the application's internal HTTP port (default `3000`). Route to that port
-through Coolify. Leave host port mappings empty. The app serves static assets
+through Coolify. When Caddy terminates TLS, use an HTTP domain in Coolify
+and the external HTTPS origin in the app configuration. Leave host port
+mappings empty. The app serves static assets
 and owner-only data from the existing bot process. It checks the Telegram
 signature and saved private-chat binding on every API request.
 

@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { BotUxPorts } from '../bot/ux';
+import { TravelStore } from '../storage';
+import { createSQLiteBotPorts } from './botPorts';
 import { createMiniApp, verifyMiniAppData } from './miniApp';
 
 const token = 'offline-fixture-token';
@@ -38,18 +40,22 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   let bound = true;
   let configured = owner;
   let mutations = 0;
+  const storage = new TravelStore(join(dir,'travel.sqlite'));
+  const authorization = {ownerUserId:()=>owner,configuredChatId:()=>configured};
+  const local = {diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]})};
+  const sqlite = createSQLiteBotPorts(storage,authorization,local);
   const ports: BotUxPorts = {
-    authorization:{ownerUserId:()=>owner,configuredChatId:()=>configured},
-    profiles:{list:async()=>({items:[]}),get:async()=>null},
+    authorization,
+    profiles:sqlite.profiles,
     sources:{list:async()=>({items:[]}),get:async()=>null},
     offers:{list:async()=>({items:[]}),get:async()=>null,compare:async()=>'',explain:async()=>'',render:card=>card},
     diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]}),
     mutate:async()=>{ mutations++;return {status:'applied'}; },
   };
   const app = createMiniApp({url:origin,port:3000,menu:false},
-    {ports,token,clock,bound:()=>bound,monitoring:()=>true,costs:()=>'',report:()=>''});
+    {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',report:()=>''});
   await new Promise<void>((resolve,reject) => app.server.once('error',reject).listen(socketPath,resolve));
-  t.after(async()=>{await app.close();rmSync(dir,{force:true,recursive:true});});
+  t.after(async()=>{await app.close();storage.close();rmSync(dir,{force:true,recursive:true});});
   function send(path:string, data?:string, payload?:unknown, requestOrigin=origin) {
     return new Promise<{status?:number;cache?:string;body:string}>((resolve,reject) => {
       const req = request({socketPath, path, method:payload?'POST':'GET',
@@ -70,10 +76,29 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.equal((await send('/api/home')).status,401);
   assert.equal((await send('/api/home',sign(owner+1))).status,401);
   assert.equal((await send('/api/home',sign(owner,clock()-3600_001))).status,401);
+  const ownerKey = String(owner);
+  storage.seedLegacyProfile(ownerKey,{departureCities:['Москва'],arrivalCities:['Паттайя'],maxPrice:78400});
   const home = await send('/api/home',sign(owner));
   assert.equal(home.status,200);
   assert.equal(home.cache,'no-store');
   assert.deepEqual(JSON.parse(home.body).best,{total:0,more:false});
+  const legacyOnly = JSON.parse(home.body);
+  assert.equal(legacyOnly.active,0);
+  assert.equal(legacyOnly.profiles.length,0);
+  assert.equal(legacyOnly.sources,3);
+  assert.equal(legacyOnly.legacy.active,true);
+  assert.match(legacyOnly.legacy.conditions,/78400 ₽/);
+  const profile = {id:'family',hard:{},preferred:{},travelers:[{id:'adult',role:'adult' as const,
+    age:{kind:'age' as const,years:35,asOf:'2026-12-15'}}],rooms:[{id:'1',travelerIds:['adult']}],
+    notifications:{timeZone:'UTC',mode:{kind:'off' as const}}};
+  assert.equal((await sqlite.mutate({ownerUserId:owner,chatId:owner},{kind:'save-profile',expectedRevision:null,
+    value:{profile,name:'Семья',enabled:true,instantExceptionalDeals:false}},randomUUID())).status,'applied');
+  const mixed = JSON.parse((await send('/api/home',sign(owner))).body);
+  assert.equal(mixed.active,1);
+  assert.equal(mixed.profiles[0].name,'Семья');
+  assert.deepEqual(mixed.legacy,legacyOnly.legacy);
+  storage.saveLegacyFilters(ownerKey,{departureCities:[],arrivalCities:[]});
+  assert.equal(JSON.parse((await send('/api/home',sign(owner))).body).legacy.active,false);
   bound=false;
   assert.equal((await send('/api/home',sign(owner))).status,401);
   bound=true;

@@ -104,7 +104,7 @@ function currentDate(date: number, maxAge: number): boolean {
 interface TravelHome {
   monitoring(): boolean;
   monitoringText?(): string;
-  activeCount?(actor: BotUxActor): number;
+  sourceCount?(): number;
   costs(): string;
   searchAi?: SearchAi;
   webApp?: string;
@@ -242,10 +242,13 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
 
   async function menu(ctx: C, actor: BotUxActor): Promise<void> {
     if (travel) {
-      const count = travel.activeCount?.(actor) ?? (await ports.profiles.list(actor,{limit:100})).items
-        .filter(item => item.enabled && item.profile.notifications.mode.kind !== 'off').length;
+      const overview = ports.profiles.overview?.(actor);
+      const count = overview?.active ?? (await ports.profiles.list(actor,{limit:100})).items.filter(item => item.enabled).length;
       const status = travel.monitoringText?.() ?? (travel.monitoring() ? '✅ Мониторинг запущен.' : 'Мониторинг пока не запущен.');
-      return screen(ctx,actor,status + '\nАктивные поиски: ' + count,[
+      const legacy = overview?.legacy && '\nПрежний фильтр: ' + (overview.legacy.active ? 'включён' : 'выключен') + ' · /filters';
+      const sources = travel.sourceCount?.();
+      return screen(ctx,actor,status + '\nАктивные поиски: ' + count + (legacy || '')
+        + (sources === undefined ? '' : '\nКаналы мониторинга: ' + sources),[
         [['Создать поиск', createSearch], ['Мои поиски', profiles]],
         [['Лучшие предложения', (c,a) => offerList(c,a,'best')], ['Избранное', (c,a) => offerList(c,a,'favorites')]],
         [['Настройки', settings], ...(openReports ? [['Отчёты',openReports] as Button<C>] : [])],
@@ -342,7 +345,11 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const rows: Rows<C> = page.items.slice(0, pageLimit).map(({ enabled, name, profile: { id } }) => [[
       (enabled ? '● ' : '○ ') + name, (c, a) => profileDetails(c, a, id),
     ]]);
-    await screen(ctx, actor, page.items.length ? 'Профили поиска' : 'Профилей пока нет.', [
+    const legacy = travel && ports.profiles.overview?.(actor).legacy;
+    const title = legacy ? 'Мои поиски\n\nПрежний фильтр: ' + (legacy.active ? 'включён' : 'выключен') + '\n'
+      + legacy.conditions + '\n\nПросмотр: /filters. Изменение: /setprice, /nights, /dates, /addcity, /rmcity, /addarrcity, /rmarrcity.'
+      : page.items.length ? 'Профили поиска' : 'Профилей пока нет.';
+    await screen(ctx, actor, title, [
       ...rows, ...navigation(page, request, (next) => (c, a) => profiles(c, a, next)),
       [['Создать профиль', (c, a) => editField(c, a, newProfile(), 'name')]], [menuButton],
     ]);

@@ -66,7 +66,7 @@ async function body(req: IncomingMessage): Promise<unknown> {
 
 export function createMiniApp<P>(config: MiniAppConfig, deps: {
   ports: BotUxPorts<P>; token: string; bound(actor: BotUxActor): boolean; monitoring(): boolean;
-  activeCount?(actor: BotUxActor): number; costs(): string; report(actor: BotUxActor): string; searchAi?: SearchAi; clock(): number;
+  sourceCount?(): number; costs(): string; report(actor: BotUxActor): string; searchAi?: SearchAi; clock(): number;
 }) {
   const { ports, token, bound, monitoring, searchAi, clock } = deps;
   const origin = new URL(config.url).origin;
@@ -106,7 +106,8 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
     if (req.headers.origin && req.headers.origin !== origin) return json(res,403,{});
     if (req.method === 'GET' && url.pathname === '/api/home') {
       const profiles = await ports.profiles.list(owner,{limit:100});
-      const sources = await ports.sources.list(owner,{limit:100});
+      const sources = deps.sourceCount?.() ?? (await ports.sources.list(owner,{limit:100})).items.length;
+      const overview = ports.profiles.overview?.(owner);
       const count = async (view: OfferView) => {
         let cursor: string | undefined;
         let total = 0;
@@ -118,10 +119,9 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
         return { total, more: !!cursor };
       };
       const [best, favorites] = await Promise.all([count('best'), count('favorites')]);
-      return json(res,200,{ monitoring: monitoring(), active: deps.activeCount?.(owner) ?? profiles.items.filter(saved =>
-        saved.enabled && saved.profile.notifications.mode.kind !== 'off').length, profiles: profiles.items.map(saved => ({...saved,
+      return json(res,200,{ monitoring: monitoring(), active: overview?.active ?? profiles.items.filter(saved => saved.enabled).length, legacy: overview?.legacy, profiles: profiles.items.map(saved => ({...saved,
         keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile)) ?? [] })),
-      sources: sources.items.length, best, favorites, ai: !!searchAi });
+      sources, best, favorites, ai: !!searchAi });
     }
     if (req.method === 'GET' && url.pathname === '/api/offers') {
       const view = z.enum(['recent','best','favorites','history']).parse(url.searchParams.get('view') ?? 'best');

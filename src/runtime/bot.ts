@@ -29,6 +29,7 @@ export interface BotRuntimeAttachmentOptions {
   miniApp?: MiniAppConfig;
   monitoring?: () => boolean;
   monitoringText?: () => string;
+  sourceCount?: () => number;
   reportRenderer?: ReportsOptions<Context>['renderer'];
   runInteractive?: (handle: (pass: () => Promise<void>) => Promise<void>, next: () => Promise<void>) => Promise<void>;
 }
@@ -126,11 +127,8 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
         skipped: searchAi?.skipped,
         menu: async ctx => { await ux?.open(ctx); },
       });
-      const activeCount = ({ ownerUserId }: { ownerUserId: number }) => instance.listProfiles(String(ownerUserId))
-        .filter(({data}) => data.kind === 'legacy' ? data.notifications === 'instant' :
-          data.preferences?.enabled !== false && data.profile.notifications.mode.kind !== 'off').length;
       const registered = registerBotUx(host, ports, reports.open, options.monitoring && {
-        monitoring, monitoringText: options.monitoringText, activeCount, searchAi, costs, webApp: miniApp?.menu ? miniApp.url : undefined,
+        monitoring, monitoringText: options.monitoringText, sourceCount: options.sourceCount, searchAi, costs, webApp: miniApp?.menu ? miniApp.url : undefined,
       });
       searchAi?.setActive(() => {
         const owner = access.ownerUserId();
@@ -142,7 +140,7 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
           return destinations === null ? [] : [{ owner:String(owner), id:profileId,destinations }];
         });
       });
-      if (miniApp) app = startMiniApp(miniApp,{ports, token:bot.token, bound, monitoring, clock, costs, searchAi, activeCount,
+      if (miniApp) app = startMiniApp(miniApp,{ports, token:bot.token, bound, monitoring, clock, costs, searchAi, sourceCount: options.sourceCount,
         report: ({ownerUserId}) => reportText(projectReport(instance,String(ownerUserId),initialReport,clock()),12_000),
       });
       host.command('travel', (ctx) => registered.open(ctx));

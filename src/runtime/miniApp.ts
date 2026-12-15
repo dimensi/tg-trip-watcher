@@ -5,19 +5,10 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { SearchProfileSchema } from '../domain/profile';
 import type { BotUxActor, BotUxPorts, OfferView } from '../bot/ux';
+import type { MiniAppConfig } from './miniAppConfig';
 import { destinationsOf, type SearchAi } from './searchAi';
 
-export interface MiniAppConfig { url: string; port: number; menu: boolean }
-
-export function readMiniAppConfig(env: NodeJS.ProcessEnv): MiniAppConfig | undefined {
-  if (!env.TRIP_MINI_APP_URL) return;
-  const url = new URL(env.TRIP_MINI_APP_URL);
-  const port = Number(env.TRIP_MINI_APP_PORT ?? 3000);
-  if (url.protocol !== 'https:' || url.href !== url.origin + '/' || port < 1024 || port > 65535 || !Number.isInteger(port)) {
-    throw new Error('Invalid Mini App configuration');
-  }
-  return { url: url.href, port, menu: env.TRIP_MINI_APP_MENU === '1' };
-}
+export type { MiniAppConfig } from './miniAppConfig';
 
 const telegramUser = z.object({ id: z.number().int().positive(), is_bot: z.literal(false).optional() });
 export function verifyMiniAppData(raw: string, token: string, owner: number, now: number): boolean {

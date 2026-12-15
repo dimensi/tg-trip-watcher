@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openSearchAi } from './runtime/searchAi';
-import { readMiniAppConfig } from "./runtime/miniApp";
+import { readMiniAppConfig } from "./runtime/miniAppConfig";
 import { openOpenAiCosts } from './reports/openAiCosts';
 import { loadRuntimeEnv } from './config';
 import { rootLogger } from './logging/logger';

@@ -1,16 +1,27 @@
-import { get } from 'node:http';
+import { get, type RequestOptions } from 'node:http';
+import { readMiniAppConfig } from '../runtime/miniAppConfig';
 import { resolveOperationsSocketPath } from './socketPath';
 
-process.exitCode = 1;
-const request = get({
-  socketPath: resolveOperationsSocketPath(process.env.OPS_SOCKET_PATH),
-  path: '/ready',
-}, response => {
-  response.on('error', () => { process.exitCode = 1; });
-  response.once('end', () => {
-    if (response.complete && response.statusCode === 200) process.exitCode = 0;
+function check(options: RequestOptions): Promise<boolean> {
+  return new Promise(resolve => {
+    const request = get({ ...options, agent: false, signal: AbortSignal.timeout(2_000) }, response => {
+      response.once('error', () => resolve(false));
+      response.once('end', () => resolve(response.complete && response.statusCode === 200));
+      response.resume();
+    });
+    request.once('error', () => resolve(false));
   });
-  response.resume();
-});
-request.setTimeout(2_000, () => request.destroy());
-request.on('error', () => { process.exitCode = 1; });
+}
+
+async function main() {
+  process.exitCode = 1;
+  const miniApp = readMiniAppConfig(process.env);
+  const socketPath = resolveOperationsSocketPath(process.env.OPS_SOCKET_PATH);
+
+  if (!await check({ socketPath, path: miniApp ? '/live' : '/ready' })) return;
+  if (miniApp && !await check({ hostname: '127.0.0.1', port: miniApp.port, path: '/' })) return;
+
+  process.exitCode = 0;
+}
+
+void main();

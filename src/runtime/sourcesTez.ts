@@ -7,7 +7,7 @@ const origins = new Map([['MOW', 345], ['LED', 521]]);
 const destinations = new Map([['TR', 1104], ['EG', 5732], ['ES', 5733], ['TH', 12695]]);
 const dayMs = 86_400_000;
 const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
-export const isTezIndicative = (query: TezQuery) => Boolean(query.tourId && query.accommodationId === 2 && !query.familyParty);
+export const isTezIndicative = (query: TezQuery) => query.countryId === 12695 && query.accommodationId === 2 && !query.familyParty;
 
 export type TezSearchFilters = Pick<TezQuery, 'currency' | 'priceMin' | 'priceMax' | 'hotelClassId' |
   'rAndBId' | 'hotelClassBetter' | 'rAndBBetter'>;
@@ -27,12 +27,13 @@ export function tezQueries(profile: SearchProfile, today: string, filters: TezSe
   const { hard, travelers, rooms } = profile;
   const party = tezFamilyParty(profile);
   const family = party.children > 0;
-  const partyStatus = rooms.length !== 1 || party.adults < 1 || party.adults > (family ? 4 : 2) || party.children > 2
-    ? 'unsupported-party' : family && profile.tezFamilyConsent !== true ? 'family-consent-required'
+  const partyStatus = rooms.length > 1 ? 'multi-room-unsupported'
+    : rooms.length !== 1 || party.adults < 1 || party.adults > (family ? 4 : 2) || party.children > 2
+      ? 'unsupported-party' : family && profile.tezFamilyConsent !== true ? 'family-consent-required'
       : family && travelers.some(({ role, age }) => role === 'child' && age.kind !== 'dob')
         ? 'family-birth-date-required' : undefined;
-  const phuket = hard.destinationIds?.includes('HKT');
-  if (partyStatus && !phuket) return { status: partyStatus } as const;
+  const thailand = hard.destinationIds?.some(code => code === 'TH' || code === 'HKT');
+  if (partyStatus && !thailand) return { status: partyStatus } as const;
   if (hard.tripTypes && !hard.tripTypes.includes('package')) return { status: 'unsupported-trip' } as const;
   const after = hard.departureDates?.from;
   const before = hard.departureDates?.to;
@@ -50,20 +51,23 @@ export function tezQueries(profile: SearchProfile, today: string, filters: TezSe
   if (nightsMax > 540) return { status: 'unsupported-bounds' } as const;
   const firstPageEnd = Math.min(Date.parse(before), Date.parse(start) + 19 * dayMs);
   const queries: TezQuery[] = [];
+  const placement = new Set<NonNullable<typeof partyStatus> | 'family-accommodation-unsupported'>();
   for (const cityId of cityIds) {
     for (const [destination, countryId] of routes) {
       if (!countryId) { clipped = true; continue; }
       const scopes = family && !partyStatus ? accommodations.filter(scope => scope.cityId === cityId && scope.countryId === countryId
         && scope.adults === party.adults && scope.children === party.children) : [];
       const exact = !partyStatus && (!family || scopes.length === 1);
-      if (!exact && destination !== 'HKT') {
+      if (!exact) placement.add(partyStatus ?? 'family-accommodation-unsupported');
+      const thai = countryId === 12695;
+      if (!exact && !thai) {
         clipped = true;
         continue;
       }
-      const routeEnd = destination === 'HKT' ? Date.parse(before) : firstPageEnd;
-      const routeNightsMax = destination === 'HKT' ? nightsMax : Math.min(nightsMax, nightsMin + 8);
+      const routeEnd = thai ? Date.parse(before) : firstPageEnd;
+      const routeNightsMax = thai ? nightsMax : Math.min(nightsMax, nightsMin + 8);
       if (routeEnd < Date.parse(before) || routeNightsMax < nightsMax) clipped = true;
-      const firstPage = destination === 'HKT'
+      const firstPage = thai
         ? Date.parse(after) + Math.floor((Date.parse(start) - Date.parse(after)) / (20 * dayMs)) * 20 * dayMs
         : Date.parse(start);
       for (let time = firstPage; time <= routeEnd; time += 20 * dayMs) {
@@ -77,10 +81,11 @@ export function tezQueries(profile: SearchProfile, today: string, filters: TezSe
           });
           if (!input.success) return { status: 'unsupported-bounds' } as const;
           queries.push(input.data);
+          if (thai && exact && family) queries.push({ ...input.data, accommodationId: 2, familyParty: undefined });
         }
       }
     }
   }
   if (!queries.length) return { status: 'family-accommodation-unsupported' } as const;
-  return { status: 'planned', queries, clipped } as const;
+  return { status: 'planned', queries, clipped, placement: [...placement] } as const;
 }

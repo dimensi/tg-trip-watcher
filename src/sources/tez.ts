@@ -178,13 +178,21 @@ function mapRow(input: unknown, context: TezMappingContext,
     facts['request.indicativeScope'] = context.indicativeScope;
     facts['request.queryScope'] = context.queryScope;
     if (typeof hotelTitle === 'string' && hotelTitle.trim()) facts['hotel.name'] = hotelTitle.trim().slice(0, 200);
+    for (const [field, label] of [
+      ['tour.regionName', destinationId === 'TH' && region.success ? input[5]?.[0] : undefined],
+      ['meal.name', input[7]?.[1]], ['room.name', input[8]?.[1]],
+    ]) {
+      if (typeof label === 'string' && label.trim() && !/[\p{Cc}\p{Cf}]/u.test(label)) {
+        facts[field] = label.trim().slice(0, 80);
+      }
+    }
   }
   if (echo.departureCityId !== undefined) facts['route.cityId'] = echo.departureCityId;
   if (echo.arrivalCountryId !== undefined) facts['route.countryId'] = echo.arrivalCountryId;
   if (region.success) facts['tour.regionId'] = region.data;
   if (tourType.success) facts['tour.typeId'] = tourType.data;
   if (stayCount.success) facts['stay.count'] = stayCount.data;
-  if (stars && context.indicativeScope) facts['hotel.stars'] = Number(stars);
+  if (stars && (context.indicativeScope || context.familyScope)) facts['hotel.stars'] = Number(stars);
   if (availability) facts['hotel.reportedAvailability'] = availability;
   if (inclusions) {
     const [lodging, flight, transfer, insurance] = inclusions;
@@ -228,7 +236,7 @@ function mapRow(input: unknown, context: TezMappingContext,
       checkInDate: checkIn, nights: nights.data,
       originId, destinationId: resort ? 'HKT' : destinationId,
       ...(singleStay && { propertyId: `tez:${hotel.data}`, roomId: `tez:${room.data}`, mealPlanId: `tez:${meal.data}` }),
-      ...(stars && context.indicativeScope && { hotelStars: Number(stars) }),
+      ...(facts['hotel.stars'] && { hotelStars: Number(stars) }),
       ...(packageTerms && { tripType: 'package' }),
       ...(inclusions && { transferIncluded: inclusions[2] }),
       quote: {
@@ -247,7 +255,7 @@ function mapRow(input: unknown, context: TezMappingContext,
         roomId: observed('room.id', 'stay.count'), mealPlanId: observed('meal.id', 'stay.count'),
       }),
       ...(stayScope && { propertyId: stayScope }),
-      ...(stars && context.indicativeScope && { hotelStars: derived('provider-hotel-class-label', 'hotel.stars') }),
+      ...(facts['hotel.stars'] && { hotelStars: derived('provider-hotel-class-label', 'hotel.stars') }),
       ...(packageTerms && { tripType: derived('included-lodging-and-flight', 'price.lodging', 'price.flight', 'price.externalFlights') }),
       ...(quoteScope && { tripType: quoteScope }),
       ...(inclusions && { transferIncluded: observed('price.transfer') }),
@@ -327,10 +335,10 @@ export function createTezSource(options: SourceHttpOptions & {
     }
   };
   const request = (endpoint: 'getResult' | 'references' | 'getFlightDeparture',
-    params: Record<string, string | number | boolean>) => {
+    params: Record<string, string | number | boolean | undefined>) => {
     const url = new URL('/tariffsearch/' + endpoint, HOST);
     for (const [key, value] of Object.entries({ ...params, locale: 'ru', xml: false, formatResult: false })) {
-      url.searchParams.set(key, String(value));
+      if (value !== undefined) url.searchParams.set(key, String(value));
     }
     return get<unknown>(url, (response) => response.json(), admit, processBudget);
   };

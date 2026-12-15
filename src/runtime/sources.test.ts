@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
-import { Bot } from 'grammy';
+import { Bot, InputFile } from 'grammy';
 import type { InlineKeyboardMarkup, Message, Update, User } from 'grammy/types';
+import sharp from 'sharp';
 import { Api } from 'telegram';
 import { returnBigInt } from 'telegram/Helpers';
 import type { AttributedCandidate, OfferMatch, RawSourceMessage, SearchProfile } from '../domain';
@@ -64,7 +65,8 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
   let parses = 0;
   let sends = 0;
   const notifications: string[] = [];
-  let rejectSend: ((text: string) => boolean) | undefined;
+  const photos: Buffer[] = [];
+  let rejectSend: ((text: string, method: string) => number | 'unknown' | boolean) | undefined;
   const cleanup: (() => Promise<unknown>)[] = [];
   t.after(async () => {
     await Promise.all(cleanup.map(stop => stop()));
@@ -74,7 +76,7 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
     can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false,
     can_connect_to_business: false, has_main_web_app: false, has_topics_enabled: false, allows_users_to_create_topics: false } as const;
   let bot: Bot;
-  let screen: Message.TextMessage;
+  let screen: (Message.TextMessage | Message.PhotoMessage) & { text: string };
   const chat = { id: actor.chatId, type: 'private', first_name: 'Owner' } as const;
   const user = { id: actor.ownerUserId, is_bot: false, first_name: 'Owner' } as const;
   let update = 0;
@@ -98,13 +100,24 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
         screen = { ...screen, message_id: request.message_id as number, reply_markup: request.reply_markup as InlineKeyboardMarkup };
         return { ok: true, result: screen } as never;
       }
-      assert.ok(method === 'sendMessage' || method === 'editMessageText');
-      assert.ok('text' in request && typeof request.text === 'string');
-      if (method === 'sendMessage' && rejectSend?.(request.text)) {
-        return { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 120 } } as never;
+      assert.ok(method === 'sendMessage' || method === 'sendPhoto' || method === 'editMessageText');
+      const text = 'text' in request ? request.text : 'caption' in request ? request.caption : undefined;
+      assert.equal(typeof text, 'string');
+      if (method !== 'editMessageText') {
+        const reject = rejectSend?.(text as string, method);
+        if (reject === 'unknown') throw new Error('Lost Telegram response');
+        if (reject) return { ok: false, error_code: reject === true ? 429 : reject, description: 'Rejected',
+          ...(reject === true && { parameters: { retry_after: 120 } }) } as never;
       }
-      notifications.push(request.text);
-      screen = { message_id: ++sends, chat, from: botInfo, date: Math.floor(Date.now() / 1000), text: request.text,
+      if (method === 'sendPhoto') {
+        assert.ok('photo' in request && request.photo instanceof InputFile);
+        const bytes = await request.photo.toRaw();
+        assert.ok(bytes instanceof Uint8Array);
+        photos.push(Buffer.from(bytes));
+      }
+      notifications.push(text as string);
+      screen = { message_id: ++sends, chat, from: botInfo, date: Math.floor(Date.now() / 1000), text: text as string,
+        ...(method === 'sendPhoto' && { caption: text as string, photo: [{ file_id: 'photo', file_unique_id: 'u', width: 720, height: 900 }] }),
         reply_markup: 'reply_markup' in request ? request.reply_markup as InlineKeyboardMarkup : undefined };
       return { ok: true, result: screen } as never;
     });
@@ -138,7 +151,7 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
       await delay(5);
     }
   }
-  return { open, openMenu, click, path, socketPath, scalar, until, notifications, clock: () => now, parses: () => parses, sends: () => sends, revoke: () => { owner = null; },
+  return { open, openMenu, click, path, socketPath, scalar, until, notifications, photos, clock: () => now, parses: () => parses, sends: () => sends, revoke: () => { owner = null; },
     setChat: (chatId: number | null) => { configuredChat = chatId; },
     screen: () => screen, reject: (predicate?: typeof rejectSend) => { rejectSend = predicate; },
     setTime: (time: string) => { now = Date.parse(time); } };
@@ -184,8 +197,18 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const windows: string[][] = [];
   let first = true;
   let alternate = '176000';
+  const galleryImage = await sharp({ create: { width: 400, height: 240, channels: 3, background: '#f00070' } }).jpeg().toBuffer();
   const sourceOptions: TravelSourcesOptions = { ...options, tez: { ...options.tez, attempts: 1, async fetch(input) {
-    const params = new URL(String(input)).searchParams;
+    const url = new URL(String(input));
+    const params = url.searchParams;
+    if (url.pathname === '/hotel.html') return new Response(
+      `HOTEL_ID = ${params.get('id')}, SITE_HOTEL_ID = 29097,`, { headers: { 'content-type': 'text/html' } });
+    if (url.pathname === '/data/siteGalleries.html') return Response.json({
+      success: true, mainSiteGallery: { folder: 'hotel/29097', name: 'pool.jpg' },
+    });
+    if (url.href === 'https://s.tez-tour.com/hotel/29097/pool.jpg') {
+      return new Response(Uint8Array.from(galleryImage), { headers: { 'content-type': 'image/jpeg' } });
+    }
     for (const [key, value] of Object.entries({
       cityId: '521', countryId: '12695', tourId: '14369', accommodationId: '2', currency: '8390',
       nightsMin: '12', nightsMax: '14', hotelClassBetter: 'true', rAndBBetter: 'true',
@@ -208,8 +231,13 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const host = f.open(sourceOptions);
   await host.start();
   await host.sources.runNow();
-  assert.match(f.screen().text, /642666[\s\S]*2027-03-02 · 12 ноч. · 170452 RUB/u);
+  assert.match(f.screen().text, /642666[\s\S]*2027-03-02 · 12 ноч. · 170 452 ₽/u);
   const firstAlert = f.screen();
+  assert.ok('photo' in firstAlert);
+  const photo = sharp(f.photos[0]);
+  assert.equal((await photo.metadata()).width, 720);
+  const pixel = await photo.extract({ left: 330, top: 180, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+  assert.ok(pixel[0] > 200 && pixel[1] < 30, 'verified hotel image, not just a card without a photo');
   f.setTime('2026-12-14T21:31:00Z');
   const report = await host.sources.runNow();
   const lateAlert = f.screen();
@@ -224,7 +252,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   await f.until(() => f.scalar('SELECT count(*) FROM projection_results') === 2);
   assert.equal(f.scalar('SELECT count(*) FROM versions'), 0);
   assert.equal(f.sends(), 2);
-  assert.match(lateAlert.text, /<a href="https:\/\/www\.tez-tour\.com\/hotel\.html\?id=642666">MAIKHAO HOTEL 4 \*<\/a>[\s\S]*2027-03-14 · 12 ноч. · 171828 RUB[\s\S]*2 взрослых, 1 номер[\s\S]*не.*цена.*регулярный рейс/iu);
+  assert.match(lateAlert.text, /<a href="https:\/\/www\.tez-tour\.com\/hotel\.html\?id=642666">MAIKHAO HOTEL 4 \*<\/a>[\s\S]*2027-03-14 · 12 ноч. · 171 828 ₽[\s\S]*2 взрослых, 1 номер[\s\S]*Расчёт на два номера недоступен[\s\S]*регулярный рейс/iu);
   await f.click('Не интересно', firstAlert, { id: 202, is_bot: false, first_name: 'Other' });
   assert.equal(f.screen(), lateAlert);
   f.setChat(null);
@@ -258,6 +286,8 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   await f.click('Мои поиски');
   await f.click(/Пхукет|phuket-family/iu);
   const results = await f.click('Результаты TEZ');
+  assert.match(results, /Покрытие: частичное.*Запросы за 24 ч: 1\/2/u);
+  assert.match(results, /Расчёт на два номера недоступен/u);
   assert.match(results, /2 взрослых, 1 номер[\s\S]*SUN & SEA[\s\S]*176000 RUB/u);
   assert.doesNotMatch(results, /MAIKHAO|642666/u);
   f.setTime('2026-12-14T21:34:00Z');
@@ -271,15 +301,25 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   await reopened.sources.runNow();
   assert.equal(f.sends(), beforeRepeat, 'unchanged poll does not resend');
   alternate = '175000';
+  let mediaRejected = 0;
+  let ambiguous = 0;
+  f.reject((text, method) => {
+    if (method !== 'sendPhoto' || !text.includes('175 000 ₽')) return false;
+    if (text.includes('2027-03-08')) { mediaRejected++; return 400; }
+    ambiguous++;
+    return 'unknown';
+  });
   await reopened.sources.runNow();
   await reopened.sources.runNow();
-  assert.equal(f.sends(), beforeRepeat + 2);
-  assert.match(f.screen().text, /SUN &amp; SEA[\s\S]*175000 RUB/u);
+  assert.equal(f.sends(), beforeRepeat + 1, 'explicit media rejection falls back to text; ambiguous upload does not');
+  assert.equal(mediaRejected, 1);
+  assert.equal(ambiguous, 1);
+  assert.match(f.screen().text, /SUN &amp; SEA[\s\S]*175 000 ₽/u);
+  f.reject();
   const beforePolicy = f.sends();
   alternate = '174500';
   assert.ok(reopened.owner.changeProfile({ kind: 'upsert', expectedRevision: 1,
     profile: { ...family, notifications: { timeZone: 'UTC', mode: { kind: 'off' } } } }));
-  await reopened.sources.runNow();
   await reopened.sources.runNow();
   assert.equal(f.sends(), beforePolicy, 'off prevents improved quotes from sending');
   assert.ok(reopened.owner.changeProfile({ kind: 'upsert', expectedRevision: 2, profile: { ...family,
@@ -292,7 +332,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   await reopened.sources.runNow();
   await reopened.sources.runNow();
   assert.equal(f.sends(), beforePolicy + 2, 'both windows resume after quiet hours');
-  assert.ok(f.notifications.slice(-2).every(text => /SUN &amp; SEA[\s\S]*174500 RUB/u.test(text)),
+  assert.ok(f.notifications.slice(-2).every(text => /SUN &amp; SEA[\s\S]*174 500 ₽/u.test(text)),
     'owner ignores remain active after profile revisions change');
   await f.click('Отменить', undoHotel);
   assert.equal(f.scalar("SELECT count(*) FROM tez_ignores WHERE kind='hotel'"), 0);
@@ -300,7 +340,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   assert.equal(f.scalar('SELECT count(*) FROM tez_ignores'), 0);
   await reopened.sources.runNow();
   await reopened.sources.runNow();
-  assert.match(f.notifications.filter(text => text.startsWith('TEZ TOUR ·')).at(-1)!, /MAIKHAO[\s\S]*169000 RUB/u);
+  assert.match(f.notifications.filter(text => text.startsWith('TEZ TOUR ·')).at(-1)!, /MAIKHAO[\s\S]*169 000 ₽/u);
   await f.openMenu();
   await f.click('Мои поиски');
   await f.click(/Пхукет|phuket-family/iu);
@@ -311,6 +351,21 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const diagnostics = await f.click('Диагностика');
   assert.match(diagnostics, /2026-12-14 22:00 UTC.*HTTP-попыток: 1.*строк: 100.*проверено: 3/u);
   assert.match(diagnostics, /169000 RUB/u);
+  for (const destination of ['TH', 'HKT']) {
+    for (const travelers of [family.travelers, family.travelers.slice(0, 3), family.travelers.filter(p => p.role === 'adult').slice(0, 2)]) {
+      const plan = tezQueries({ ...family, travelers, tezFamilyConsent: undefined,
+        rooms: travelers.length === 5 ? family.rooms : [{ id: 'r', travelerIds: travelers.map(p => p.id) }],
+        hard: { ...family.hard, destinationIds: [destination], nights: { min: 7, max: 18 },
+          departureDates: { from: '2027-02-20', to: '2027-04-30' } },
+      }, '2026-12-14', options.tez.filters);
+      assert.equal(plan.status, 'planned');
+      assert.deepEqual(plan.queries.map(({ after, before, nightsMin, nightsMax }) => [after, before, nightsMin, nightsMax]),
+        [['2027-02-20', '2027-03-11'], ['2027-03-12', '2027-03-31'], ['2027-04-01', '2027-04-20'], ['2027-04-21', '2027-04-30']]
+          .flatMap(dates => [[...dates, 7, 15], [...dates, 16, 18]]));
+      assert.ok(plan.queries.every(query => query.accommodationId === 2 && !query.familyParty
+        && query.tourId === (destination === 'TH' ? undefined : 14369)));
+    }
+  }
 });
 
 test('TEZ opt-in persists structured rows, fences other source/version pairs and recovers after a failed cycle and restart', async t => {
@@ -328,8 +383,9 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   } };
   const disabled = f.open({ tez: { enabled: false } });
   await disabled.start();
-  disabled.owner.changeProfile({ kind: 'upsert', profile, expectedRevision: null });
-  disabled.owner.changeProfile({ kind: 'upsert', profile: childProfile, expectedRevision: null });
+  disabled.owner.changeProfile({ kind: 'upsert', profile: { ...profile, hard: {
+    ...profile.hard, departureDates: { from: '2027-01-01', to: '2027-01-20' },
+  } }, expectedRevision: null });
   const entry = mapTezResult(payload, { ...filters, cityId: 521, countryId: 12695,
     observedAt: '2026-12-14T21:30:00.000Z', party: { adults: 1, children: 0 } }).entries[0];
   const version = 'structured:tez-tour-v2';
@@ -352,7 +408,7 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   fail = false;
   const report = await enabled.sources.runNow();
   assert.equal(report.coverage, 'bounded');
-  for (const code of ['profile-window-or-route-partial', 'family-consent-required', 'invalid-row', 'more-results',
+  for (const code of ['invalid-row', 'more-results',
     'availability-unconfirmed', 'row-admitted-or-already-present', 'candidate-missing-departure-date']) {
     assert.equal(report.outcomes[code], 1, code);
   }
@@ -370,6 +426,51 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   assert.equal(f.scalar('SELECT count(*) FROM versions'), 0);
   assert.equal(f.scalar('SELECT count(*) FROM parse_results'), 1);
   assert.equal(f.parses(), 0);
+
+  await restarted.stop();
+  const second = fixture(t);
+  const pair: SearchProfile = { ...profile, id: 'th-pair', hard: { ...profile.hard, nights: { min: 7, max: 17 },
+    departureDates: { from: '2027-02-20', to: '2027-04-30' },
+  }, travelers: [...profile.travelers, { ...profile.travelers[0], id: 'b' }], rooms: [{ id: 'r', travelerIds: ['a', 'b'] }] };
+  const setup = second.open();
+  await setup.start();
+  setup.owner.changeProfile({ kind: 'upsert', profile: pair, expectedRevision: null });
+  async function results() {
+    await second.openMenu();
+    await second.click('Мои поиски');
+    await second.click(/th-pair|Таиланд/u);
+    return second.click('Результаты TEZ');
+  }
+  assert.match(await results(), /Источник выключен/u);
+  await setup.stop();
+  let fetches = 0;
+  const rotation = second.open({ tez: { enabled: true, filters, attempts: 1, maxSearches: 2, async fetch(input) {
+    fetches++;
+    const p = new URL(String(input)).searchParams;
+    assert.equal(p.has('tourId'), false);
+    assert.equal(p.get('accommodationId'), '2');
+    assert.doesNotMatch(p.toString(), /birthday|birth|dob/iu);
+    if (fetches <= 2) return new Response('', { status: 503 });
+    if (fetches <= 4) return Response.json({ ...payload, data: [], info: [['Еще результаты', false]] });
+    const row = structuredClone(payload.data[0]);
+    row[0] = p.get('after')!;
+    row[3] = Number(p.get('nightsMin'));
+    row[5] = ['Паттайя', 'PATTAYA', 14259, 2];
+    row[9] = [[2, 0, 0]];
+    return Response.json({ ...payload, data: [row] });
+  } } });
+  await rotation.start();
+  await rotation.sources.runNow();
+  assert.match(await results(), /Покрытие: ошибка.*2\/8/u);
+  await rotation.sources.runNow();
+  assert.match(await results(), /Покрытие: частичное.*4\/8[\s\S]*нет данных/u);
+  await rotation.sources.runNow();
+  await rotation.sources.runNow();
+  const complete = await results();
+  assert.equal(fetches, 8);
+  assert.match(complete, /Запросы за 24 ч: 8\/8[\s\S]*2027-04-21–2027-04-30 · 16–17 ноч/u);
+  assert.match(complete, /Hotel · Паттайя/u);
+  assert.doesNotMatch(complete, /Пхукет/u);
 });
 
 test('stopping aborts an active scheduled TEZ request before admission and closes the host', async t => {
@@ -962,13 +1063,14 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   const f = fixture(t);
   const otherAdult = { ...childProfile.travelers[0], id: 'b' };
   const family = { ...childProfile, tezFamilyConsent: true, travelers: [...childProfile.travelers, otherAdult],
+    hard: { ...childProfile.hard, departureDates: { from: '2027-01-01', to: '2027-01-20' } },
     rooms: [{ id: 'r', travelerIds: ['a', 'b', 'c'] }] };
   const secondFamily = { ...family, id: 'second-family', travelers: family.travelers.map(person =>
     person.role === 'child' ? { ...person, age: { kind: 'dob' as const, dateOfBirth: '2017-04-02' } } : person) };
   const scope = { cityId: 521, countryId: 12695, accommodationId: 876543, adults: 2, children: 1 };
   const options = readProductionSources({
     TRIP_TEZ: '1', TRIP_TEZ_PRICE_MAX: '500000', TRIP_TEZ_HOTEL_CLASS_ID: '2569',
-    TRIP_TEZ_MEAL_ID: '2424', TRIP_TEZ_FAMILY_ACCOMMODATIONS: JSON.stringify([
+    TRIP_TEZ_MEAL_ID: '2424', TRIP_TEZ_MAX_SEARCHES: '10', TRIP_TEZ_FAMILY_ACCOMMODATIONS: JSON.stringify([
       scope, { ...scope, adults: 4, accommodationId: 876544 },
     ]),
   });
@@ -995,6 +1097,10 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
     const url = new URL(String(input));
     assert.equal(url.origin, 'https://search.tez-tour.com');
     const birth = url.searchParams.get('birthday1');
+    if (url.searchParams.get('accommodationId') === '2') {
+      assert.equal(birth, null);
+      return Response.json({ ...payload, data: [] });
+    }
     assert.ok(birth === '02.04.2020' || birth === '02.04.2017');
     assert.equal(url.searchParams.has('birthday2'), false);
     assert.equal(url.searchParams.has('familyParty'), false);
@@ -1011,7 +1117,7 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   await host.start();
   const report = await host.sources.runNow();
   assert.deepEqual(requests, [scope.accommodationId, scope.accommodationId]);
-  for (const outcome of ['family-consent-required', 'unsupported-party', 'family-birth-date-required']) {
+  for (const outcome of ['family-consent-required', 'multi-room-unsupported', 'family-birth-date-required']) {
     assert.equal(report.outcomes[outcome], 1, outcome);
   }
   for (const outcome of ['row-child-band-mismatch', 'row-composition-mismatch', 'candidate-missing-departure-date']) {
@@ -1048,7 +1154,9 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   const reopened = f.open({ ...options, tez: { ...options.tez, attempts: 1,
     familyAccommodations: [{ ...scope, accommodationId: 876545 }],
     async fetch(input) {
-      assert.equal(new URL(String(input)).searchParams.get('accommodationId'), '876545');
+      const accommodation = new URL(String(input)).searchParams.get('accommodationId');
+      if (accommodation === '2') return Response.json({ ...payload, data: [] });
+      assert.equal(accommodation, '876545');
       changedAccommodationRequests++;
       return new Response('', { status: 503 });
     },
@@ -1059,6 +1167,7 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   assert.equal(changedAccommodationRequests, 2);
   f.setTime('2027-01-31T21:31:00Z');
   assert.deepEqual(reopened.owner.tezFamilyQuotes(), []);
+  f.setTime('2026-12-14T21:32:00Z');
   const childChanged = { ...family, travelers: family.travelers.map(person =>
     person.role === 'child' ? { ...person, age: { kind: 'dob' as const, dateOfBirth: '2020-05-02' } } : person) };
   assert.ok(reopened.owner.changeProfile({ kind: 'upsert', profile: childChanged, expectedRevision: 1 }));
@@ -1066,7 +1175,14 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   assert.ok(changed?.data.kind === 'native');
   assert.equal(changed.data.profile.tezFamilyConsent, false);
   assert.ok(reopened.owner.changeProfile({ kind: 'upsert', profile: { ...secondFamily, tezFamilyConsent: false }, expectedRevision: 1 }));
-  assert.equal((await reopened.sources.runNow()).outcomes['family-consent-required'], 3);
+  for (const id of [family.id, secondFamily.id]) {
+    const saved = reopened.owner.listProfiles().find(row => row.profileId === id);
+    assert.ok(saved?.data.kind === 'native');
+    const plan = tezQueries(saved.data.profile, '2026-12-14', options.tez.filters, [scope]);
+    assert.equal(plan.status, 'planned');
+    assert.deepEqual(plan.placement, ['family-consent-required']);
+    assert.ok(plan.queries.every(query => query.accommodationId === 2 && !query.familyParty));
+  }
   assert.equal(requests.length, 4);
   assert.deepEqual(reopened.owner.tezFamilyQuotes(), []);
 });

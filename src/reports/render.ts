@@ -436,7 +436,6 @@ function prepareView(view: ReportView) {
 }
 
 async function renderPng(view: ReturnType<typeof prepareView>): Promise<Buffer> {
-  const fonts = await loadFonts();
   const header = box([
     label(view.title, 24, 2, { fontWeight: 700, color: WHITE }),
     ...(view.subtitle ? [label(view.subtitle, 13, 2, { color: WHITE })] : []),
@@ -444,10 +443,14 @@ async function renderPng(view: ReturnType<typeof prepareView>): Promise<Buffer> 
   ], { flexDirection: 'column', gap: 6, backgroundColor: INK, borderRadius: 12, padding: 14 });
   const sections: Element[] = [];
   for (const section of view.sections) sections.push(await renderSection(section));
-  const svg = await satori(box([header, ...sections], {
+  return renderMobilePng(box([header, ...sections], {
     width: WIDTH, flexDirection: 'column', gap: 10, padding: 17, backgroundColor: PALE,
     color: INK, fontFamily: 'Noto Sans',
-  }), { width: WIDTH, fonts });
+  }));
+}
+
+export async function renderMobilePng(element: Parameters<typeof satori>[0]): Promise<Buffer> {
+  const svg = await satori(element, { width: WIDTH, fonts: await loadFonts() });
   const image = sharp(Buffer.from(svg), { density: 72 * SCALE, limitInputPixels: WIDTH * SCALE * MAX_HEIGHT * SCALE });
   const metadata = await image.metadata();
   if (metadata.width !== WIDTH * SCALE || !metadata.height || metadata.height > MAX_HEIGHT * SCALE) {

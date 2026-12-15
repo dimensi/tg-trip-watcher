@@ -9,8 +9,6 @@ import {
   type SearchProfile, type FxProvenance, type ParseResult, type PriceObservation, type RawSourceMessage, type SourcePostId,
 } from '../domain';
 import { id, instant, link } from '../domain/common';
-import type { TourFilters } from '../types/tour';
-import { hasActiveFilters } from '../filters/tourFilters';
 import { safeUserFacingUrl } from '../security/telegram';
 import type {
   ClaimJobOptions, DeliveryBatchOptions, DeliveryClaim, DeliveryMatchRef, DeliveryPriority, Evaluation, EvaluationWork, HistoryLease, JobClaim, JobFence, JobKind, JobPayloads,
@@ -52,10 +50,6 @@ const currentBudgetFxJob = `EXISTS (
     AND EXISTS (SELECT 1 FROM appearances a WHERE a.version=v.id AND a.active=1)
     AND NOT EXISTS (SELECT 1 FROM preferences f WHERE f.owner=p.owner AND f.logical=v.logical AND f.dismissed=1)
 )`;
-const filtersSchema = z.strictObject({
-  maxPrice: z.number().optional(), departureCities: z.array(z.string()), arrivalCities: z.array(z.string()),
-  minNights: z.number().optional(), maxNights: z.number().optional(), dateFrom: z.string().optional(), dateTo: z.string().optional(),
-});
 const profilePreferences = z.strictObject({
   name: z.string().trim().min(1).max(128), enabled: z.boolean(), instantExceptionalDeals: z.boolean(),
 });
@@ -1047,7 +1041,7 @@ export class TravelStore {
       'SELECT revision,data FROM profiles WHERE owner=? AND id=?', ownerId, profileId);
     if ((previous?.data == null ? null : previous.revision) !== expected) return null;
     const prior = previous?.data && decode<ProfileData>(previous.data);
-    if (prior && prior.kind === 'native' && data.kind === 'native' && data.profile.tezFamilyConsent === true) {
+    if (prior && data.profile.tezFamilyConsent === true) {
       const children = (profile: SearchProfile) => stableJson(profile.travelers
         .filter(({ role }) => role === 'child').sort((a, b) => a.id.localeCompare(b.id)));
       if (children(prior.profile) !== children(data.profile)) {
@@ -1059,17 +1053,16 @@ export class TravelStore {
       DO UPDATE SET revision=excluded.revision,data=excluded.data`, ownerId, profileId, revision, stableJson(data));
     const profile = { ownerId, profileId, revision, data };
     this.bumpProfileGeneration(ownerId);
-    if (data.kind !== 'native' || data.preferences?.enabled !== false) this.evaluateProfile(profile, now);
+    if (data.preferences?.enabled !== false) this.evaluateProfile(profile, now);
     return profile;
   }
 
   public saveProfile(ownerId: string, expectedRevision: number | null, data: ProfileData): StoredProfile | null {
-    if (data.kind !== 'native') throw new Error('Legacy profile snapshots use seedLegacyProfile');
     const profile = SearchProfileSchema.parse(data.profile);
     const preferences = data.preferences && profilePreferences.parse(data.preferences);
     return this.write((now) => {
       const existing = this.getProfile(ownerId, profile.id)?.data;
-      const metadata = preferences ?? (existing?.kind === 'native' ? existing.preferences : undefined);
+      const metadata = preferences ?? existing?.preferences;
       return this.putProfile(ownerId, profile.id, expectedRevision, {
         kind: 'native', profile, ...(metadata ? { preferences: metadata } : {}),
       }, now);
@@ -1161,30 +1154,6 @@ export class TravelStore {
         WHERE owner=? AND id=? AND revision=? AND data IS NOT NULL`, id.parse(ownerId), profileId, expectedRevision));
       if (deleted) this.bumpProfileGeneration(ownerId);
       return deleted;
-    });
-  }
-
-  public seedLegacyProfile(ownerId: string, filters: TourFilters, profileId = 'legacy'): StoredProfile | null {
-    const valid = filtersSchema.parse(filters);
-    const enabled = hasActiveFilters(valid);
-    return this.write((now) => {
-      if (this.get('SELECT 1 FROM seeds WHERE owner=?', id.parse(ownerId))) return null;
-      const saved = this.putProfile(ownerId, profileId, null, {
-        kind: 'legacy', filters: valid, notifications: enabled ? 'instant' : 'off',
-      }, now);
-      if (saved) this.run('INSERT INTO seeds VALUES (?)', ownerId);
-      return saved;
-    });
-  }
-
-  public saveLegacyFilters(ownerId: string, filters: TourFilters, profileId = 'legacy'): StoredProfile | null {
-    const valid = filtersSchema.parse(filters);
-    return this.write(now => {
-      const existing = this.getProfile(ownerId, profileId);
-      if (existing?.data.kind === 'native') return null;
-      return this.putProfile(ownerId, profileId, existing?.revision ?? null, {
-        kind: 'legacy', filters: valid, notifications: hasActiveFilters(valid) ? 'instant' : 'off',
-      }, now);
     });
   }
 
@@ -1422,7 +1391,7 @@ export class TravelStore {
         return false;
       }
       const profile = this.getProfile(work.ownerId, work.profileId);
-      if (profile?.revision !== work.profileRevision || (profile.data.kind === 'native' && profile.data.preferences?.enabled === false)) {
+      if (profile?.revision !== work.profileRevision || profile.data.preferences?.enabled === false) {
         this.finishJob(job, 'obsolete');
         return false;
       }
@@ -1461,9 +1430,9 @@ export class TravelStore {
         work.versionId, work.versionGeneration, match.matchId, stableJson(match), score ? stableJson(score) : null,
         evaluation.rank === undefined ? score?.status === 'scored' ? score.score : null
           : z.number().finite().parse(evaluation.rank));
-      const mode = profile.data.kind === 'native' ? profile.data.profile.notifications.mode.kind : profile.data.notifications;
+      const mode = profile.data.profile.notifications.mode.kind;
       if (!work.budgetFx && evaluation.delivery && mode !== 'off' && (match.status === 'eligible' || (match.indicative
-        && profile.data.kind === 'native' && profile.data.profile.showPotentialOffers === true
+        && profile.data.profile.showPotentialOffers === true
         && Date.parse(match.indicative.validUntil) > now))) {
         this.enqueueDelivery(work, evaluation.delivery, now);
       }
@@ -1598,7 +1567,7 @@ export class TravelStore {
       ${extraJoin}
       WHERE ${itemCondition} ${readyOnly ? 'AND dm.ready<=?' : ''} AND p.data IS NOT NULL AND coalesce(f.dismissed,0)=0
       AND json_extract(p.data,'$.preferences.enabled') IS NOT 0
-      AND coalesce(json_extract(p.data,'$.profile.notifications.mode.kind'),json_extract(p.data,'$.notifications'))<>'off'
+      AND json_extract(p.data,'$.profile.notifications.mode.kind')<>'off'
       AND EXISTS (SELECT 1 FROM appearances a WHERE a.version=m.version AND a.active=1)
       ${purpose === 'delivery' ? `AND (json_extract(m.match,'$.status')='eligible' OR (${this.indicativeVisibility('delivery_clock()')}))
         AND family_review_ready(json_extract(m.match,'$.estimate.quoteReview.validUntil'),
@@ -1752,7 +1721,7 @@ export class TravelStore {
               AND json_extract(j.payload,'$.budgetFx') IS NULL
               AND j.created>? AND j.run_after<=?
               AND json_extract(j.payload,'$.versionId')=v.id AND json_extract(j.payload,'$.versionGeneration')=v.generation
-              AND coalesce(json_extract(p.data,'$.profile.notifications.mode.kind'),json_extract(p.data,'$.notifications'))<>'off'
+              AND json_extract(p.data,'$.profile.notifications.mode.kind')<>'off'
               AND json_extract(p.data,'$.preferences.enabled') IS NOT 0
               AND NOT EXISTS (SELECT 1 FROM preferences x WHERE x.owner=p.owner AND x.logical=v.logical AND x.dismissed=1)
           ))

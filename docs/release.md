@@ -13,7 +13,9 @@ Set `TRIP_OPENAI_WHOLE_POST=1`, provide a dedicated `OPENAI_API_KEY`, and set
 `TRIP_OPENAI_PUBLIC_CHANNELS` to a comma-separated list of public Telegram
 usernames without `@`. Each source needs a matching active channel lease.
 With the flag unset or at `0`, the existing parser remains active. Other channels
-continue using the configured legacy parser. TEZ structured imports and the CBR
+continue using the configured parser. When there are no enabled searches, approved
+Telegram channels still ingest and parse locally without paid whole-post requests.
+Manual previews and the parse CLI remain available. TEZ structured imports and the CBR
 FX source retain their existing behavior.
 
 The parser submits one publication to `gpt-4o-mini` with URLs replaced by local

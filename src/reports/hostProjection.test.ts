@@ -24,8 +24,7 @@ test('default host projections read priced source edits and dated partial itiner
   bot.api.config.use(async () => { throw new Error('Reports fixture attempted Bot API traffic'); });
   const host = createTravelHost(bot, {
     databasePath: path, config: { authorization: { ownerUserId: () => 101, configuredChatId: () => 101 },
-      bindPrivateChat: () => assert.fail('Already bound'), channels: () => [],
-      legacyFilters: () => ({ departureCities: [], arrivalCities: [] }) },
+      bindPrivateChat: () => assert.fail('Already bound'), channels: () => [] },
     parsing: ports.parsing, matching: { ...ports.matching, ...readProductionPricing(undefined) },
     itinerary: { ...ports.itinerary, verify: () => undefined },
     manual: { previewManualImport: async () => ({ fields: [], gaps: [] }) },

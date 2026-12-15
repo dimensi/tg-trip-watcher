@@ -76,18 +76,15 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.equal((await send('/api/home')).status,401);
   assert.equal((await send('/api/home',sign(owner+1))).status,401);
   assert.equal((await send('/api/home',sign(owner,clock()-3600_001))).status,401);
-  const ownerKey = String(owner);
-  storage.seedLegacyProfile(ownerKey,{departureCities:['Москва'],arrivalCities:['Паттайя'],maxPrice:78400});
   const home = await send('/api/home',sign(owner));
   assert.equal(home.status,200);
   assert.equal(home.cache,'no-store');
   assert.deepEqual(JSON.parse(home.body).best,{total:0,more:false});
-  const legacyOnly = JSON.parse(home.body);
-  assert.equal(legacyOnly.active,0);
-  assert.equal(legacyOnly.profiles.length,0);
-  assert.equal(legacyOnly.sources,3);
-  assert.equal(legacyOnly.legacy.active,true);
-  assert.match(legacyOnly.legacy.conditions,/78400 ₽/);
+  const initial = JSON.parse(home.body);
+  assert.equal(initial.active,0);
+  assert.equal(Object.hasOwn(initial,'legacy'),false);
+  assert.equal(initial.profiles.length,0);
+  assert.equal(initial.sources,3);
   const profile = {id:'family',hard:{},preferred:{},travelers:[{id:'adult',role:'adult' as const,
     age:{kind:'age' as const,years:35,asOf:'2026-12-15'}}],rooms:[{id:'1',travelerIds:['adult']}],
     notifications:{timeZone:'UTC',mode:{kind:'off' as const}}};
@@ -96,9 +93,6 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   const mixed = JSON.parse((await send('/api/home',sign(owner))).body);
   assert.equal(mixed.active,1);
   assert.equal(mixed.profiles[0].name,'Семья');
-  assert.deepEqual(mixed.legacy,legacyOnly.legacy);
-  storage.saveLegacyFilters(ownerKey,{departureCities:[],arrivalCities:[]});
-  assert.equal(JSON.parse((await send('/api/home',sign(owner))).body).legacy.active,false);
   bound=false;
   assert.equal((await send('/api/home',sign(owner))).status,401);
   bound=true;

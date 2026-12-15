@@ -79,7 +79,7 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
     const host = createTravelHostWithSources(bot, {
       databasePath: path, config: {
         authorization: { ownerUserId: () => owner, configuredChatId: () => configuredChat },
-        bindPrivateChat() {}, channels: () => [], legacyFilters: () => ({ departureCities: [], arrivalCities: [] }),
+        bindPrivateChat() {}, channels: () => [],
       },
       parsing: { parser: { version: parseFixture.version ?? 'fixture-1', async parse(message) {
         parses++;

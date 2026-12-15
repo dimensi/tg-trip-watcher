@@ -15,7 +15,7 @@ type Stage1Options = {
 };
 ~~~
 
-Pass the original text, caption, source revision, publication timestamp and UTF-16 entities supplied by the source adapter. The manual helper uses a synthetic post identity for CLI input and fixtures. The parser validates input against the domain schema and returns a domain-valid result tagged with `STAGE1_PARSER_VERSION`. Malformed input throws a schema error. The `parseTours`, `parseTour` and `parseTourWithTrace` entry points continue serving the existing runtime and legacy filters.
+Pass the original text, caption, source revision, publication timestamp and UTF-16 entities supplied by the source adapter. The manual helper uses a synthetic post identity for CLI input and fixtures. The parser validates input against the domain schema and returns a domain-valid result tagged with `STAGE1_PARSER_VERSION`. Malformed input throws a schema error. The `parseTours`, `parseTour` and `parseTourWithTrace` entry points remain available for historical parser consumers and manual parsing.
 
 ## Scope and evidence
 

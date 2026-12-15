@@ -9,7 +9,6 @@ export interface BotUxActor {
 
 export interface SearchOverview {
   active: number;
-  legacy?: { active: boolean; conditions: string };
 }
 
 export interface ProfileSettings {

@@ -6,7 +6,6 @@ import type { DealScore, OfferMatch, PriceObservation } from '../domain/matching
 import type { AttributedCandidate, OfferVersion, ParseResult } from '../domain/parsing';
 import type { SearchProfile } from '../domain/profile';
 import type { FxProvenance } from '../domain/price';
-import type { ParsedTour } from '../types/tour';
 
 export type ReadyParse = Exclude<ParseResult, { status: 'retryable-failure' }>;
 export type ParseRetryReason = 'quota' | 'timeout' | 'provider' | 'parser-degraded';
@@ -62,7 +61,6 @@ export interface EvaluationInput {
   /** Production-only evidence resolved against the exact SQLite snapshot before evaluation. */
   familyPricing?: Omit<import('../pricing').FamilyPricingOperand, 'profile' | 'rateDate'> | 'incompatible';
   indicative?: import('../domain').IndicativeQuote | 'incompatible' | 'unresolved';
-  legacySource?: { status: 'original'; tour: ParsedTour } | { status: 'needs-evidence' };
 }
 
 export interface Evaluation {

@@ -18,7 +18,7 @@ Use **Источники** to manage the owner's catalog or `/addchannel` and `/
 
 Use **Добавить объявление** in the owner's private chat. Pasted text is previewed locally and queued after confirmation. Supported `https://t.me/<username>/<message-id>` and `https://t.me/c/<channel-id>/<message-id>` links require a currently authorized session and an exact applied channel mapping. Preview performs one bounded Telegram lookup. Confirmation rechecks the active lease and the exact previewed revision before queueing it. A stale, unavailable or unsupported link cannot enter the offer queue. The runtime never fetches an arbitrary submitted URL.
 
-Legacy JSON filters seed the owner's SQLite legacy profile on first binding. `/filters`, `/setprice`, `/nights`, `/dates`, `/addcity`, `/rmcity`, `/addarrcity`, `/rmarrcity` and `/resetfilters` operate on that durable profile. An ambiguous post or a legacy format the local extractor cannot establish stays unresolved. Native profiles have their own settings.
+Searches are managed through `/travel` or the Mini App. Startup retires the old global filter without converting it into a search; old filter commands and JSON settings no longer take effect. Existing native searches, sources, bindings, sessions and history are retained. With no enabled searches, channel intake and local parsing continue without paid OpenAI whole-post calls.
 
 Upgrades preserve earlier tours and notification rows as history. A post sent by the direct watcher may be sent again in the initial history window because the legacy receipt lacks the identity required for deduplication. Verified receipts in the new runtime deduplicate later replays across restarts.
 

@@ -373,12 +373,10 @@ export class TravelPipeline {
     if (match.profileId !== input.profileId || match.versionId !== input.offer.versionId) throw new Error('Invalid evaluation');
     const now = this.clock();
     const policy = input.profile;
-    const canNotify = match.status === 'eligible' || (match.indicative && policy.kind === 'native'
-      && policy.profile.showPotentialOffers === true);
-    const intent = !canNotify ? undefined : policy.kind === 'native'
-      ? scheduleNotification(policy.profile.notifications, match.indicative || comparisonIncomplete || policy.preferences?.instantExceptionalDeals === false
+    const canNotify = match.status === 'eligible' || (match.indicative && policy.profile.showPotentialOffers === true);
+    const intent = canNotify ? scheduleNotification(policy.profile.notifications, match.indicative || comparisonIncomplete || policy.preferences?.instantExceptionalDeals === false
         ? { status: 'incomparable' } : drop, now)
-      : policy.notifications === 'instant' ? { priority: 'instant' as const, availableAt: now } : undefined;
+      : undefined;
     return { status: 'evaluated', evaluation, intent };
   }
 

@@ -2,12 +2,6 @@
 
 Import the public API from `src/profiles/index.ts`.
 
-## Legacy filters
-
-`convertLegacyFilters(filters: TourFilters): LegacyProfile` retains a frozen clone of the complete original payload, including order, duplicates, whitespace, zero and explicit undefined properties. An empty filter set has state `disabled`.
-
-`evaluateLegacyProfile(profile: LegacyProfile, tour: ParsedTour): 'disabled' | 'matched' | 'unmatched'` delegates to the current legacy filter functions. Departures use case-insensitive exact equality with whitespace preserved. Arrivals use trimmed case-insensitive substrings and discard blank search terms. A configured price or night bound requires a value. The date window includes both boundaries and checks the start and any available end. Legacy profiles remain a separate contract because they carry no traveler, family price basis or canonical geographic intent.
-
 ## Validated profiles
 
 `createProfileRevision(input: unknown, revision?: number): ProfileRevision` validates a profile with `SearchProfileSchema`, detaches and freezes the result, and defaults to revision 1. Pass the stored revision when restoring a snapshot. `updateProfileRevision(current: ProfileRevision, expectedRevision: number, input: unknown): ProfileRevision` rejects stale expectations and changes to the profile ID. Equal validated JSON content reuses the current snapshot. Object key order is ignored, array order and scalar spelling are preserved, and omitted and undefined optional fields are equivalent. A change advances the counter, including a revert to earlier content. The caller must compare and publish the revision atomically in persistent storage and keep the profile ID stable and unique.

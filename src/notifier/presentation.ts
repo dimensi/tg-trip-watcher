@@ -1,6 +1,5 @@
 import type { DealScore, FamilyEstimate, Money, OfferMatch, OfferVersion, PriceQuote } from '../domain';
 import { escapeHtml, safeUserFacingUrl, telegramHtmlLink } from '../security/telegram';
-import type { ParsedTour, RawMessageContext } from '../types/tour';
 
 const textLimit = 4096;
 const htmlByteLimit = 32_768;
@@ -503,26 +502,4 @@ export function formatOfferDigest(
   }
   flush();
   return pages;
-}
-
-export function formatLegacyTour(tour: ParsedTour, source?: RawMessageContext): TelegramMessage {
-  const username = source?.sourceChannelUsername;
-  const sourceUrl = source && username && /^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(username)
-    && Number.isSafeInteger(source.messageId) && source.messageId > 0
-    ? `https://t.me/${username}/${source.messageId}` : undefined;
-  const bookingUrl = safeLink(tour.bookingUrl);
-  const lines = [
-    '🔥 Найден тур',
-    `Направление: ${tour.destination}`,
-    `Вылет: ${tour.departureCities.join(', ')}`,
-    `Даты: ${tour.dateStart}${tour.dateEnd ? ` – ${tour.dateEnd}` : ''}`,
-    tour.nights !== undefined ? `Ночей: ${tour.nights}` : undefined,
-    tour.price !== undefined ? `Цена: ${tour.price} ₽` : undefined,
-    source?.sourceChannel ? `Канал: ${source.sourceChannel}` : undefined,
-    confidenceText(tour.confidence),
-  ].filter((line): line is string => line !== undefined).map(line => escapeHtml(clean(line, 260)));
-  if (sourceUrl) lines.push(telegramHtmlLink(sourceUrl, 'Пост в канале'));
-  if (bookingUrl) lines.push(telegramHtmlLink(bookingUrl, 'Бронирование'));
-  const open = bookingUrl ?? sourceUrl;
-  return message(lines.join('\n'), open ? [[{ text: 'Открыть', url: open }]] : []);
 }

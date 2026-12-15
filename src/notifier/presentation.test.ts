@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OfferMatchSchema, OfferVersionSchema, type FamilyEstimate } from '../domain';
 import {
-  compareOfferSummary, formatLegacyTour, formatOfferCard, formatOfferClaimDigest, formatOfferDigest, maxTelegramClaimCards, projectOfferCard,
+  compareOfferSummary, formatOfferCard, formatOfferClaimDigest, formatOfferDigest, maxTelegramClaimCards, projectOfferCard,
   type OfferCardInput, type OfferKeyboardContext,
 } from './presentation';
 
@@ -86,7 +86,7 @@ test('family amounts and sampling states are displayed as supplied', () => {
   }
 });
 
-test('unsafe links and oversized callback data are excluded from cards and legacy tours', () => {
+test('unsafe links and oversized callback data are excluded from cards', () => {
   for (const url of ['javascript:alert(1)', 'https://user:secret@example.com', 'https://example.com/\nunsafe',
     '//example.com/book', 'https://example.com\\@other.com/']) {
     const card = formatOfferCard({ ...input, source: { url }, bookingUrl: url }, context => {
@@ -96,12 +96,6 @@ test('unsafe links and oversized callback data are excluded from cards and legac
     });
     assert.doesNotMatch(card.text, /href=/);
     assert.deepEqual(card.reply_markup?.inline_keyboard, [[{ text: 'Подробнее', callback_data: '💬'.repeat(16) }]]);
-    const legacy = formatLegacyTour({ destination: '<b>Тур</b>', departureCities: ['Москва'],
-      dateStart: '2026-12-20', bookingUrl: url, confidence: 0.7 },
-    { sourceChannel: '<канал>', sourceChannelUsername: 'evil/redirect', messageId: 42, text: 'private' });
-    assert.match(legacy.text, /&lt;b&gt;Тур&lt;\/b&gt;/);
-    assert.doesNotMatch(legacy.text, /href=|private/);
-    assert.equal(legacy.reply_markup, undefined);
   }
 });
 

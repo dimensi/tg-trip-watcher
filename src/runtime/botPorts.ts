@@ -81,17 +81,7 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
     profiles: {
       overview(actor) {
         const profiles = storage.listProfiles(ownerFor(actor));
-        const legacy = profiles.find(({data}) => data.kind === 'legacy')?.data;
-        const active = profiles.filter(({data}) => data.kind === 'native' && data.preferences?.enabled !== false).length;
-        if (legacy?.kind !== 'legacy') return { active };
-        const f = legacy.filters;
-        return { active, legacy: { active: legacy.notifications === 'instant', conditions: [
-          'Макс. цена: ' + (f.maxPrice === undefined ? 'не задана' : f.maxPrice + ' ₽'),
-          'Города вылета: ' + (f.departureCities.join(', ') || 'любые'),
-          'Города прилёта: ' + (f.arrivalCities.join(', ') || 'любые'),
-          'Ночей: ' + (f.minNights ?? '—') + ' — ' + (f.maxNights ?? '—'),
-          'Даты: ' + (f.dateFrom ?? '—') + ' — ' + (f.dateTo ?? '—'),
-        ].join('\n') } };
+        return { active: profiles.filter(({data}) => data.preferences?.enabled !== false).length };
       },
       async list(actor, request) {
         const profiles = storage.listProfiles(ownerFor(actor)).flatMap((row) => {

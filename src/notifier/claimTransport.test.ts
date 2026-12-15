@@ -3,7 +3,6 @@ import test from 'node:test';
 import { createTelegramClaimTransport, installTelegramClaimTransport,
   type TelegramClaimPipelineOptions, type TelegramClaimRequest, type TelegramClaimTransportOptions } from './claimTransport';
 import { maxTelegramClaimCards } from './presentation';
-import { TelegramNotifier } from './telegramNotifier';
 
 const cards = Array.from({ length: maxTelegramClaimCards + 1 }, (_, n) => ({
   offer: { logicalOfferId: `offer-${n}`, versionId: `version-${n}`, terms: { tripType: 'hotel' as const },
@@ -137,13 +136,4 @@ test('C rechecks the captured authorization and propagates cancellation', async 
   assert.deepEqual(await changed.send({ ...claim(), recipient: { chatId: '' } }), {
     status: 'terminal', reason: 'invalid-request', acceptance: 'rejected',
   });
-});
-
-test('unbound legacy sendTour resolves so the caller can continue the post', async () => {
-  let sends = 0;
-  const notifier = new TelegramNotifier(async () => { sends++; return { body: null }; });
-  const tour = { destination: 'Пхукет', departureCities: ['Москва'], dateStart: '2026-12-20', confidence: 0.85 };
-  await notifier.sendTour(tour);
-  await notifier.sendTour(tour);
-  assert.equal(sends, 0);
 });

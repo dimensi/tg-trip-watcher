@@ -110,7 +110,7 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
         return { total, more: !!cursor };
       };
       const [best, favorites] = await Promise.all([count('best'), count('favorites')]);
-      return json(res,200,{ monitoring: monitoring(), active: overview?.active ?? profiles.items.filter(saved => saved.enabled).length, legacy: overview?.legacy, profiles: profiles.items.map(saved => ({...saved,
+      return json(res,200,{ monitoring: monitoring(), active: overview?.active ?? profiles.items.filter(saved => saved.enabled).length, profiles: profiles.items.map(saved => ({...saved,
         keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile)) ?? [] })),
       sources, best, favorites, ai: !!searchAi });
     }

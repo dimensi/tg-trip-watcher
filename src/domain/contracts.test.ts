@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { z } from 'zod';
-import { hasActiveFilters, matchesFilters } from '../filters/tourFilters';
 import {
   AttributedCandidateSchema, candidateOfferKey, canCommitHistory, canWriteDelivery, DealScoreSchema, DeliveryLeaseSchema, DeliveryOutcomeSchema, deliveryDedupKey,
   FamilyEstimateSchema, HistoryCommitSchema, isUtf16Span, OfferCandidateSchema, OfferMatchSchema, OutboxItemSchema, ParseResultSchema,
@@ -224,18 +223,6 @@ test('profiles preserve zero and enforce real dates, room coverage and notificat
     { rooms: [...profile.rooms, { id: 'room2', travelerIds: ['infant'] }] },
     { notifications: { ...profile.notifications, quietHours: { start: '24:00', end: '07:00' } } },
   ]) assert.equal(SearchProfileSchema.safeParse({ ...profile, ...invalid }).success, false);
-});
-
-test('legacy filter activation, city matching and inclusive boundaries remain intact', () => {
-  assert.equal(hasActiveFilters({ departureCities: [], arrivalCities: [] }), false);
-  assert.equal(hasActiveFilters({ departureCities: [], arrivalCities: [], maxPrice: 0 }), true);
-  assert.equal(matchesFilters({
-    departureCities: ['Москва'], destination: '  Турция, АНТАЛЬЯ ', dateStart: '2027-02-01',
-    dateEnd: '2027-02-08', nights: 7, price: 200, confidence: 1,
-  }, {
-    departureCities: ['москва'], arrivalCities: [' Анталья '], dateFrom: '2027-02-01',
-    dateTo: '2027-02-08', minNights: 7, maxNights: 7, maxPrice: 200,
-  }), true);
 });
 
 test('outbox dedups matching profiles against a captured recipient, and expiry or replacement fences writes', () => {

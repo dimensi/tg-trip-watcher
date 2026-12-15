@@ -151,7 +151,7 @@ for (const shape of ['fresh', 'old', 'current', 'empty-stage', 'exact-stage', 's
     }
     const store = open();
     assert.equal(store.claimJob('parse'), null);
-    assert.equal(db.pragma('user_version', { simple: true }), 9);
+    assert.equal(db.pragma('user_version', { simple: true }), 10);
     assert.deepEqual(db.pragma('foreign_key_check'), []);
     const tours = new TourDatabase(path);
     t.after(() => tours.close());
@@ -223,7 +223,7 @@ test('concurrent processes serialize a stranded rebuild and first admission', as
   `;
   await Promise.all(Array.from({ length: 3 }, () => run(process.execPath,
     ['--import', 'tsx', '-e', code, path, JSON.stringify(message('1'))], { env: { ...process.env, DOTENV_CONFIG_PATH: '/dev/null' } })));
-  assert.equal(db.pragma('user_version', { simple: true }), 9);
+  assert.equal(db.pragma('user_version', { simple: true }), 10);
   assert.deepEqual(db.pragma('foreign_key_check'), []);
   assert.equal((db.prepare('SELECT count(*) AS n FROM inbox').get() as { n: number }).n, 1);
   assert.equal((db.prepare('SELECT count(*) AS n FROM jobs').get() as { n: number }).n, 1);
@@ -378,16 +378,8 @@ test('profile CAS and match/outbox trigger rollback, waiting binding, retained a
   const { open, sql, advance, at } = fixture(t);
   const store = open(), second = open(), db = sql();
   publish(store, message('1'), '100');
-  const seeded = store.seedLegacyProfile('legacy-owner', { departureCities: [], arrivalCities: [] })!;
-  assert.equal(seeded.data.kind === 'legacy' && seeded.data.notifications, 'off');
-  assert.equal(store.deleteProfile('legacy-owner', 'legacy', seeded.revision), true);
-  assert.equal(second.seedLegacyProfile('legacy-owner', { departureCities: ['fixture'], arrivalCities: [] }), null);
   const initial = store.saveProfile('owner', null, { kind: 'native', profile: profile('profile') })!;
-  let work = claim(store, 'evaluate');
-  if (work.payload.ownerId === 'legacy-owner') {
-    assert.equal(store.finishEvaluation(work, evaluation(work)), false);
-    work = claim(store, 'evaluate');
-  }
+  const work = claim(store, 'evaluate');
   const revised = second.saveProfile('owner', initial.revision, { kind: 'native', profile: profile('profile') })!;
   assert.equal(store.saveProfile('owner', initial.revision, { kind: 'native', profile: profile('profile') }), null);
   assert.equal(store.finishEvaluation(work, evaluation(work)), false);
@@ -735,16 +727,54 @@ test('exact syndication suppresses notifications without sticking to a supersede
   assert.equal(a.claimDelivery()?.versionId,newest.payload.versionId);
 });
 
-test('legacy seed remains retryable after a native profile occupies the requested id', (t) => {
-  const {open,sql}=fixture(t);
-  const a=open(),b=open();
-  const native=a.saveProfile('owner',null,{kind:'native',profile:profile('legacy')})!;
-  const filters={departureCities:[' A ','a'],arrivalCities:['X','Y'],maxPrice:0,dateFrom:'2026-01-02'};
-  assert.equal(a.seedLegacyProfile('owner',filters),null);
-  assert.equal(b.deleteProfile('owner','legacy',native.revision),true);
-  assert.deepEqual(b.seedLegacyProfile('owner',filters)?.data,{kind:'legacy',filters,notifications:'instant'});
-  assert.equal(a.seedLegacyProfile('owner',filters),null);
-  assert.equal(sql().prepare('SELECT count(*) FROM seeds').pluck().get(),1);
+test('v9 filter retirement fences old evaluations and pending delivery across restarts', (t) => {
+  const { open, sql } = fixture(t);
+  const previous = open();
+  const db = sql();
+  previous.bindRecipient('old-owner', '-100');
+  previous.bindRecipient('native-owner', '-101');
+  previous.saveProfile('old-owner', null, { kind: 'native', profile: profile('beijing-filter') });
+  const native = previous.saveProfile('native-owner', null, { kind: 'native', profile: profile('legacy') });
+  assert.equal(previous.applyOwnerMutation('old-owner', 'source', { kind: 'add-source', locator: '@fixture_channel' }), 'applied');
+  const sources = previous.ownerSourceSnapshot('old-owner');
+  publish(previous, message('1'), '100');
+  for (let n = 0; n < 2; n++) {
+    const work = claim(previous, 'evaluate');
+    assert.ok(previous.finishEvaluation(work, evaluation(work)));
+  }
+  const history = previous.listMatches('old-owner', 'history');
+  assert.equal(history.length, 1);
+
+  publish(previous, message('2'), '101');
+  const pending = db.prepare(`SELECT id FROM jobs WHERE kind='evaluate'
+    AND state='pending' AND json_extract(payload,'$.ownerId')='old-owner'`).pluck().get();
+  assert.ok(pending);
+  db.prepare("UPDATE jobs SET state='leased',token='old-token',expires=? WHERE id=?").run(Date.parse(time) + 1000, pending);
+  db.prepare("UPDATE profiles SET data=? WHERE owner='old-owner'").run(JSON.stringify({
+    kind: 'legacy', filters: { departureCities: ['Москва'], arrivalCities: ['Пекин'] }, notifications: 'instant',
+  }));
+  db.exec('PRAGMA user_version=9');
+
+  const migrated = open();
+  assert.deepEqual(migrated.listProfiles('old-owner'), []);
+  assert.deepEqual(migrated.listProfiles('native-owner'), [native]);
+  assert.equal(migrated.getProfileGeneration('old-owner'), 2);
+  assert.equal(migrated.getProfileGeneration('native-owner'), 1);
+  assert.ok(migrated.hasRecipientBinding('old-owner', '-100'));
+  assert.deepEqual(migrated.ownerSourceSnapshot('old-owner'), sources);
+  assert.deepEqual(migrated.listMatches('old-owner', 'history'), history);
+  assert.deepEqual(db.prepare('SELECT state,token,expires FROM jobs WHERE id=?').get(pending),
+    { state: 'obsolete', token: null, expires: null });
+  assert.equal(migrated.claimDelivery('-100'), null);
+  const delivery = migrated.claimDelivery('-101');
+  assert.equal(delivery?.matches[0].profileId, 'legacy');
+
+  const restarted = open();
+  assert.equal(restarted.getProfileGeneration('old-owner'), 2);
+  assert.equal(restarted.claimDelivery('-100'), null);
+  const recreated = restarted.saveProfile('old-owner', null, { kind: 'native', profile: profile('beijing-filter') });
+  assert.equal(recreated?.revision, 3);
+  assert.equal(restarted.claimDelivery('-100'), null);
 });
 
 test('price observation must come from the captures that verified its album', (t) => {
@@ -1105,7 +1135,7 @@ test('the current schema rejects extra uniqueness constraints and missing tables
   assert.throws(open, /unique index/);
   db.exec('DROP INDEX extra; DROP TABLE projection_results');
   assert.throws(open, /versioned storage schema/);
-  assert.equal(db.pragma('user_version', { simple: true }), 9);
+  assert.equal(db.pragma('user_version', { simple: true }), 10);
 });
 
 test('a settlement fault rolls back the scope deadline and every digest lease', (t) => {
@@ -1274,7 +1304,7 @@ for (const [version, draft] of [[4, false], [5, false], [6, false], [4, true], [
         SELECT 'legacy-duplicate',version,observed,json_set(data,'$.id','legacy-duplicate') FROM observations WHERE id=?`).run(price.id);
     }
     const store = open();
-    assert.equal(db.pragma('user_version', { simple: true }), 9);
+    assert.equal(db.pragma('user_version', { simple: true }), 10);
     assert.deepEqual(db.prepare('SELECT token,expires,batch,run_after FROM delivery WHERE id=?').get(lease.itemId), {
       token: lease.token, expires: Date.parse(lease.expiresAt), batch: lease.batchId, run_after: hold,
     });
@@ -1337,7 +1367,7 @@ test('runtime migration rolls back DDL and data after an actual SQLite capture r
   assert.equal(db.prepare("SELECT count(*) FROM sqlite_schema WHERE name='runtime_text_parser'").pluck().get(), 0);
   db.exec('DROP TRIGGER migration_fault');
   open();
-  assert.equal(db.pragma('user_version', { simple: true }), 9);
+  assert.equal(db.pragma('user_version', { simple: true }), 10);
 });
 
 test('runtime migration rejects partial and malformed draft markers before any upgrade', (t) => {

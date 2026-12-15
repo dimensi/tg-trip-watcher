@@ -612,6 +612,25 @@ function enableWal(db: Database.Database, timeout: number): void {
   }
 }
 
+function retireFilterProfiles(db: Database.Database): void {
+  db.exec(`
+    INSERT INTO profile_generations SELECT DISTINCT owner,1 FROM profiles WHERE json_extract(data,'$.kind')='legacy'
+      ON CONFLICT(owner) DO UPDATE SET generation=generation+1;
+    UPDATE jobs SET state='obsolete',reason=NULL,token=NULL,expires=NULL
+      WHERE kind='evaluate' AND state IN ('pending','leased','degraded') AND EXISTS (
+        SELECT 1 FROM profiles p WHERE json_extract(p.data,'$.kind')='legacy'
+          AND p.owner=json_extract(jobs.payload,'$.ownerId') AND p.id=json_extract(jobs.payload,'$.profileId')
+      );
+    DELETE FROM delivery_quiet WHERE item IN (
+      SELECT dm.item FROM delivery_matches dm JOIN profiles p
+        ON (p.owner,p.id,p.revision)=(dm.owner,dm.profile,dm.revision)
+      WHERE json_extract(p.data,'$.kind')='legacy'
+    );
+    -- Tombstone instead of deleting: old matches and delivery links must never match a newly created profile revision.
+    UPDATE profiles SET data=NULL,revision=revision+1 WHERE json_extract(data,'$.kind')='legacy';
+  `);
+}
+
 export function openStorage(path: string, timeout = 5000): Database.Database {
   const db = new Database(path, { timeout });
   try {
@@ -622,7 +641,7 @@ export function openStorage(path: string, timeout = 5000): Database.Database {
     db.pragma('foreign_keys = OFF');
     db.transaction(() => {
       const version = db.pragma('user_version', { simple: true });
-      if (typeof version !== 'number' || ![0, 1, 2, 3, 4, 5, 6, 7, 8, 9].includes(version)) throw new Error('Unsupported storage schema version');
+      if (typeof version !== 'number' || ![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(version)) throw new Error('Unsupported storage schema version');
       const layout = runtimeLayout(db, version);
       const storageVersion = version >= 7 ? 6 : layout === 'none' ? version : 3;
       if (version === 1 && (!db.prepare("SELECT 1 FROM pragma_table_info('tours') WHERE name='offer_index'").get()
@@ -675,6 +694,10 @@ export function openStorage(path: string, timeout = 5000): Database.Database {
       if (version < 9) {
         installFamilyPricing(db);
         db.pragma('user_version = 9');
+      }
+      if (version < 10) {
+        retireFilterProfiles(db);
+        db.pragma('user_version = 10');
       }
       if ((db.pragma('foreign_key_check') as unknown[]).length) throw new Error('Storage contains foreign key violations');
     }).immediate();

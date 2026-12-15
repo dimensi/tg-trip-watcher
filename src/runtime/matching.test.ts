@@ -3,14 +3,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import type { RawSourceMessage } from '../domain';
-import { matchesFilters } from '../filters/tourFilters';
 import type { FamilyPricingOperand } from '../pricing';
 import type { EvaluationInput, ReadyParse } from '../services/travelPorts';
 import { iso, now, parsed, raw } from '../services/travelTestFixtures';
-import type { ParsedTour, TourFilters } from '../types/tour';
-import { migrateLegacyFilters, updateLegacyProfile } from './matching';
 import { fixture, profile } from './matchingTestFixtures';
-import { readLegacyTour } from './productionEvidence';
 
 function checkout(message: RawSourceMessage, amount = '120', children?: number): ReadyParse {
   const result = parsed(message, amount);
@@ -318,88 +314,4 @@ test('10 SQLite history rejects a package with unknown transfers and detects a f
   ]);
   assert.deepEqual(f.sends.flatMap(({ cards }) => cards).filter(({ priority }) => priority === 'urgent')
     .map(({ offer }) => offer.versionId), [edited('2').input.offer.versionId]);
-});
-
-test('legacy migration preserves filter parity, fails closed on missing evidence and fences native promotion', async (t) => {
-  const original: ParsedTour = {
-    destination: 'Пхукет', departureCities: ['Москва'], nights: 4, dateStart: '2026-11-01', price: 100, confidence: 1,
-  };
-  const filters: TourFilters = { arrivalCities: ['Пхукет'], departureCities: ['Москва'], maxPrice: 100, minNights: 4 };
-  const f = fixture(t, (message) => checkout(message, String(120 + Number(message.revision.post.peerId))),
-    { readLegacyTour: ({ offer }) =>
-    offer.contributions[0].ref.revision.post.peerId === '1' ? original
-      : offer.contributions[0].ref.revision.post.peerId === '2' ? { ...original, price: 101 } : undefined });
-  assert.ok(migrateLegacyFilters(f.runtime.storage, 'owner', filters));
-  assert.ok(migrateLegacyFilters(f.runtime.storage, 'disabled', { arrivalCities: [], departureCities: [] }));
-  assert.ok(f.runtime.pipeline.changeProfile('native', { kind: 'upsert', profile: profile('legacy'), expectedRevision: null }));
-  assert.equal(migrateLegacyFilters(f.runtime.storage, 'native', filters), null);
-  for (const peer of ['1', '2', '3']) f.runtime.pipeline.acceptMessage(raw(peer));
-  await f.flush();
-  assert.deepEqual(f.runtime.storage.listMatches('owner').map(({ match }) => match.status).sort(),
-    ['eligible', 'ineligible', 'needs-evidence']);
-  for (const { input, result } of f.evaluations) {
-    if (input.ownerId !== 'owner') continue;
-    const source = input.legacySource;
-    assert.equal(result.match.status, source?.status === 'original'
-      ? (matchesFilters(source.tour, filters) ? 'eligible' : 'ineligible') : 'needs-evidence');
-  }
-  assert.ok(f.runtime.storage.listMatches('disabled').every(({ match }) => match.status === 'ineligible'));
-  assert.equal(f.runtime.storage.listMatches('disabled').length, 3);
-  assert.ok(updateLegacyProfile(f.runtime.store, 'owner', profile('legacy'), 1, f.time()));
-  assert.equal(updateLegacyProfile(f.runtime.store, 'owner', profile('legacy'), 1, f.time()), false);
-  assert.equal(updateLegacyProfile(f.runtime.store, 'owner', profile('legacy'), 2, f.time()), false);
-  assert.equal(migrateLegacyFilters(f.runtime.storage, 'owner', filters), null);
-  await f.flush();
-  assert.equal(f.parses, 3);
-  assert.equal(f.runtime.store.listProfiles('owner')[0].revision, 2);
-});
-
-test('legacy evaluation uses an admitted unpriced candidate and checks departure bounds and evidenced returns', async t => {
-  const cases = [
-    ['1', '2026-11-03', undefined, false, 'eligible'],
-    ['2', '2026-11-03', undefined, true, 'eligible'],
-    ['3', '2026-11-01', undefined, false, 'ineligible'],
-    ['4', '2026-11-09', undefined, false, 'ineligible'],
-    ['5', '2026-11-03', '2026-11-09', true, 'ineligible'],
-    ['6', '2026-11-03', '2026-11-06', true, 'eligible'],
-  ] as const;
-  const f = fixture(t, message => {
-    const [, departureDate, returnDate, priced] = cases.find(([peer]) => peer === message.revision.post.peerId)!;
-    const result = parsed(message);
-    const candidate = result.candidates[0];
-    const seen = (value: string) => {
-      const start = message.text!.indexOf(value);
-      assert.ok(start >= 0);
-      return { state: 'observed' as const, locators: [{ kind: 'text' as const, field: 'text' as const,
-        revision: message.revision, span: { start, end: start + value.length } }] };
-    };
-    const quote: typeof candidate.terms.quote = priced ? {
-      original: { kind: 'exact', amount: { amount: '100', currency: 'RUB' } },
-      certainty: 'observed', basis: { kind: 'unknown' }, period: 'unknown',
-      flightDirection: 'unknown', eligibility: { kind: 'unknown' }, feeCoverage: 'unknown', supplements: [],
-    } : undefined;
-    const propertyId = 'hotel-' + message.revision.post.peerId;
-    candidate.terms = { tripType: 'package', originId: 'MOW', destinationId: 'HKT', propertyId, departureDate, returnDate, quote };
-    candidate.evidence = { tripType: seen('Тур'), originId: seen('Москва'), destinationId: seen('Пхукет'),
-      propertyId: seen(propertyId), departureDate: seen(departureDate), ...(returnDate ? { returnDate: seen(returnDate) } : {}) };
-    candidate.quoteEvidence = quote ? { original: seen('100 ₽') } : undefined;
-    return result;
-  }, { readLegacyTour });
-  const filters = { departureCities: ['Москва'], arrivalCities: ['Пхукет'], dateFrom: '2026-11-02', dateTo: '2026-11-07' };
-  assert.ok(migrateLegacyFilters(f.runtime.storage, 'owner', filters));
-  assert.ok(migrateLegacyFilters(f.runtime.storage, 'capped', { ...filters, maxPrice: 110 }));
-  for (const [peer, departure, end, priced] of cases) {
-    f.runtime.pipeline.acceptMessage({ ...raw(peer), text: ['Тур Пхукет', 'Москва', 'hotel-' + peer, departure, end,
-      priced ? '100 ₽' : undefined].filter(Boolean).join('\n') });
-  }
-  await f.flush();
-  for (const [peer, , , priced, status] of cases) {
-    for (const owner of ['owner', 'capped']) {
-      const evaluation = f.evaluations.find(({ input }) => input.ownerId === owner &&
-        input.offer.contributions[0].ref.revision.post.peerId === peer);
-      assert.ok(evaluation, owner + ' ' + peer);
-      assert.equal(evaluation.input.observations.length, Number(priced));
-      assert.equal(evaluation.result.match.status, owner === 'capped' && !priced ? 'needs-evidence' : status);
-    }
-  }
 });

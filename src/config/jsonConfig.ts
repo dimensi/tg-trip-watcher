@@ -19,15 +19,6 @@ const configSchema = z.object({
     maxInputChars: z.number().default(4000),
     maxCostUsd: z.number().default(0.03),
   }).default({ model: 'openai/gpt-4o-mini', timeoutMs: 15000, maxRetries: 3, maxInputChars: 4000, maxCostUsd: 0.03 }),
-  filters: z.object({
-    maxPrice: z.number().optional(),
-    departureCities: z.array(z.string()).default([]),
-    arrivalCities: z.array(z.string()).default([]),
-    minNights: z.number().optional(),
-    maxNights: z.number().optional(),
-    dateFrom: z.string().optional(),
-    dateTo: z.string().optional(),
-  }).default({ departureCities: [], arrivalCities: [] }),
 });
 
 export type JsonConfig = z.infer<typeof configSchema>;

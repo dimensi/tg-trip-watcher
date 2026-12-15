@@ -24,9 +24,7 @@ use `new TourService(db, notifier)` and `processMessage(message): Promise<void>`
 F derives the owner scope from an authenticated session. Supply profile filters, query
 limits and opaque cursors through the query port. F can use current version IDs, logical
 IDs, CandidateRefs and contributing source links on cards and owner-authorized deep
-links. History pages eligible matched versions and their attributed observations under the owner and optional current profile revision. Legacy profile
-seeding remains a storage operation. Evaluator inputs carry tagged native profiles or
-the original legacy TourFilters plus off/instant policy.
+links. History pages eligible matched versions and their attributed observations under the owner and optional current profile revision. Evaluator inputs carry native profiles and their notification policies.
 
 ## Production bridge
 
@@ -190,12 +188,10 @@ G receives aggregate parse exhaustion, invalid-output quarantine, partial parse
 and projection, evaluation and projection errors and source reconciliation,
 without raw inputs or provider exception text.
 
-Legacy seeding keeps original TourFilters. Supply the optional pure
-`readLegacyTour(input)` dependency to resolve immutable original ParsedTour
-values from trusted captured provenance. B receives these as
-`legacySource.status === "original"`, or receives `needs-evidence` when the
-literal input is unavailable. The bridge does not derive legacy city strings,
-prices, party or age from canonical travel terms. Legacy off is preserved.
+Storage v10 retires old filter profiles before workers start. It obsoletes their
+pending evaluations and advances profile revisions so old match and delivery
+links cannot be reused. It preserves historical matches and receipts as well as
+active native profiles. JSON filter settings are not imported.
 
 ## Parse, identity and revision policy
 

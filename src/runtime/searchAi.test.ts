@@ -1,12 +1,37 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatCompletion } from 'openai/resources/chat/completions';
+import { parsed, raw } from '../services/travelTestFixtures';
 import { openSearchAi, searchDraftChoice } from './searchAi';
+import { wholePostParser } from './wholePost';
 
 const reply = (value: unknown) => ({
   choices: [{ finish_reason:'stop', message:{content:JSON.stringify(value)} }],
   usage: {prompt_tokens:28,completion_tokens:12,total_tokens:40},
 }) as ChatCompletion;
+
+test('approved posts still parse locally without enabled searches and resume whole-post parsing when enabled', async t => {
+  const ai = openSearchAi(':memory:');
+  t.after(() => ai.close());
+  let localCalls = 0;
+  let paidCalls = 0;
+  const fallback = { version: 'fixture-1', async parse(message: ReturnType<typeof raw>) {
+    localCalls++;
+    return { status: 'result' as const, result: parsed(message) };
+  } };
+  const parser = wholePostParser(fallback, () => true, async () => {
+    paidCalls++;
+    return reply({ offers: [] });
+  }, undefined, { test: ai.shouldSkip, local: fallback });
+  const context = { signal: new AbortController().signal };
+  const local = await parser.parse(raw(), context);
+  assert.equal(local.status, 'result');
+  assert.deepEqual([localCalls, paidCalls, ai.skipped()], [1, 0, 0]);
+
+  ai.setActive(() => [{ owner: 'owner', id: 'family', destinations: [], keywords: false }]);
+  assert.equal((await parser.parse(raw('2'), context)).status, 'result');
+  assert.deepEqual([localCalls, paidCalls], [1, 1]);
+});
 
 test('known geographic mismatch skips paid extraction, unknown and broad searches fail open, keywords only see destinations', async t => {
   let requests = 0;

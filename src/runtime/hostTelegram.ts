@@ -30,7 +30,6 @@ export function createTelegramTravelHost(
         updateChannels(channels) { config.updateJsonConfig(draft => { draft.telegram.channels = channels; }); },
       },
       channels: () => config.getJsonConfig().telegram.channels,
-      legacyFilters: () => config.getJsonConfig().filters,
     },
     session: createConfiguredTelegramSession(),
   });

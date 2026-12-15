@@ -7,8 +7,6 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { sourceRevisionKey, type RawSourceMessage, type SearchProfile } from '../domain';
-import { matchesFilters } from '../filters/tourFilters';
-import type { ParsedTour } from '../types/tour';
 import { openSQLiteTravelRuntime } from './sqliteTravelRuntime';
 import type { DeliveryPayload, DeliveryResponse, Evaluation, EvaluationInput, ParseResponse, ReadyParse } from './travelPorts';
 import { now, iso, raw, parsed } from './travelTestFixtures';
@@ -54,7 +52,7 @@ function eligible(input: EvaluationInput): Evaluation {
   score: { status: 'sparse', observationIds: [], explanation: 'fixture' }, rank: 5, drop: { status: 'incomparable' } };
 }
 
-function fixture(t: TestContext, readLegacyTour?: () => ParsedTour | undefined, maxAttempts = 5) {
+function fixture(t: TestContext, maxAttempts = 5) {
   const dir = mkdtempSync(join(tmpdir(), 'travel-runtime-'));
   const path = join(dir, 'runtime.sqlite');
   let time = now;
@@ -75,7 +73,6 @@ function fixture(t: TestContext, readLegacyTour?: () => ParsedTour | undefined, 
       const response = parse(message);
       return response.status === 'result' ? { ...response, result: { ...response.result, parserVersion: parser } } : response;
     } },
-    readLegacyTour,
     intelligence: { evaluate(input) { decisions.push(input); return evaluation(input); } },
     delivery: { async send({ recipient, payload }) { sends.push({ chat: recipient.chatId, payload }); return send(); } },
     metrics: { count(_metric, label) { labels.push(label); }, duration() {} },
@@ -860,49 +857,23 @@ test('quiet policy removal releases a due instant after reopen and a later urgen
   assert.ok(f.time() < now + 3_600_000);
 });
 
-test('off and failed evaluations cannot hold a due recipient, and legacy originals preserve literal parity', async (t) => {
-  let original: ParsedTour | undefined = {
-    destination: ' Côte d’Azur ', departureCities: ['New York '], price: 100, nights: 4,
-    dateStart: '2026-11-01', dateEnd: '2026-11-05', confidence: 1,
-  };
-  const f = fixture(t, () => original);
-  const filters = { departureCities: ['NEW YORK ', 'NEW YORK '], arrivalCities: [' Azur '],
-    maxPrice: 100, minNights: 4, maxNights: 4, dateFrom: '2026-11-01', dateTo: '2026-11-05' };
-  assert.ok(f.storage.seedLegacyProfile('legacy-owner', filters));
-  assert.ok(f.storage.seedLegacyProfile('disabled-owner', { departureCities: [], arrivalCities: [] }));
+test('off and failed evaluations cannot hold a due recipient', async (t) => {
+  const f = fixture(t);
   assert.ok(f.add('owner', profile('off', { timeZone: 'UTC', mode: { kind: 'off' } })));
   assert.ok(f.add('owner', profile('failing')));
   assert.ok(f.add('owner', profile('due')));
-  f.pipeline.bindRecipient('legacy-owner', '-20');
-  f.pipeline.bindRecipient('disabled-owner', '-10');
   f.pipeline.bindRecipient('owner', '-10');
-  const parity: boolean[] = [];
   f.evaluator((input) => {
-    if (input.profileId === 'off' || input.profileId === 'failing' || input.ownerId === 'disabled-owner') {
+    if (input.profileId === 'off' || input.profileId === 'failing') {
       throw new Error('private reason fixture');
-    }
-    if (input.profile.kind === 'legacy') {
-      assert.deepEqual(input.profile.filters, filters);
-      if (input.legacySource?.status === 'original') parity.push(matchesFilters(input.legacySource.tour, input.profile.filters));
-      else assert.equal(input.legacySource?.status, 'needs-evidence');
     }
     return eligible(input);
   });
   f.pipeline.acceptMessage(raw());
   await f.flush(25);
-  assert.deepEqual(parity, [true]);
   assert.equal(f.sends.filter(({ chat }) => chat === '-10').length, 1);
   assert.ok(f.pipeline.health().reasons.includes('evaluation-error'));
   assert.ok(!JSON.stringify(f.pipeline.health()).includes('private reason fixture'));
-  original = { ...original, price: undefined, nights: undefined };
-  await f.reopen();
-  f.pipeline.acceptMessage(raw('2', iso(f.time())));
-  await f.flush();
-  original = undefined;
-  f.pipeline.acceptMessage(raw('3', iso(f.time())));
-  await f.flush();
-  assert.deepEqual(parity, [true, false]);
-  assert.ok(f.decisions.some(({ ownerId, legacySource }) => ownerId === 'legacy-owner' && legacySource?.status === 'needs-evidence'));
 });
 
 test('runtime validates SQLite caps and deadlines before opening the database', (t) => {
@@ -921,7 +892,7 @@ test('runtime validates SQLite caps and deadlines before opening the database', 
 });
 
 test('shared attempt cap exhausts retry separately from quarantine and projection disposition', async (t) => {
-  const f = fixture(t, undefined, 2);
+  const f = fixture(t, 2);
   assert.ok(f.add());
   f.pipeline.bindRecipient('owner', '-10');
   f.parser((message) => {

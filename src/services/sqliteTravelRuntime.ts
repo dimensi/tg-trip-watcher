@@ -3,7 +3,6 @@ import { setTimeout as pause } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { TravelStore as SQLiteStore, type JobClaim, type StorageOptions } from '../storage';
 import type { ProjectionDisposition } from '../storage';
-import type { ParsedTour } from '../types/tour';
 import type { TelegramSourceSink } from '../telegram/sourceRunner';
 import { createTravelPipeline, resolveTravelPipelineOptions, type TravelPipelineDependencies, type TravelPipelineOptions } from './travelPipeline';
 import type { EvaluationInput, TravelStore, WorkClaim } from './travelPorts';
@@ -33,7 +32,6 @@ function settleBeforeExpiry(write: () => boolean | Promise<boolean>, expiresAt: 
   return retrySQLiteWriter(write, () => expiresAt - clock(), () => false);
 }
 
-type LegacyTourReader = (input: Readonly<EvaluationInput>, storage: Pick<SQLiteStore, 'resolveVariantCandidate' | 'getMessage'>) => ParsedTour | undefined;
 
 type IndicativeReader = (input: Readonly<EvaluationInput>,
   storage: Pick<SQLiteStore, 'resolveVariantCandidate' | 'listRawObservations' | 'getParseResult'>, asOf: string) => EvaluationInput['indicative'];
@@ -130,7 +128,7 @@ export function sqliteTravelStore(storage: SQLiteStore): TravelStore {
     resumeBudget: () => storage.resumeBudget(),
     claimDelivery({ quietUntil, leaseMs, maxCards, globalIntervalMs, recipientIntervalMs }) {
       const claims = storage.claimDeliveryBatch({ leaseMs, maxCards, globalIntervalMs, recipientIntervalMs, evaluationOverlapMs,
-        quietUntil: (profiles, now) => quietUntil(profiles.flatMap(({ data }) => data.kind === 'native' ? [data.profile] : []), now),
+        quietUntil: (profiles, now) => quietUntil(profiles.map(({ data }) => data.profile), now),
       });
       const first = claims[0];
       if (!first) return undefined;
@@ -223,7 +221,6 @@ export function sqliteTelegramSourceSink(storage: SQLiteStore, parserVersion: st
 
 export function openSQLiteTravelRuntime(path: string,
   deps: Omit<TravelPipelineDependencies, 'store'> & {
-    readLegacyTour?: LegacyTourReader;
     readFamilyPricing?: FamilyPricingReader;
     readIndicative?: IndicativeReader;
     familyPricingPolicy?: string;
@@ -260,16 +257,10 @@ export function openSQLiteTravelRuntime(path: string,
   try {
     const pipeline = createTravelPipeline({ ...deps, clock, store: pipelineStore, intelligence: {
       evaluate(input) {
-        if (input.profile.kind !== 'legacy') {
-          const asOf = input.rubBudgetFx?.asOf ?? iso(clock());
-          return deps.intelligence.evaluate({ ...input,
-            familyPricing: deps.readFamilyPricing?.(input, storage, asOf),
-            indicative: deps.readIndicative?.(input, storage, asOf),
-          });
-        }
-        const original = deps.readLegacyTour?.(input, storage);
+        const asOf = input.rubBudgetFx?.asOf ?? iso(clock());
         return deps.intelligence.evaluate({ ...input,
-          legacySource: original ? { status: 'original', tour: structuredClone(original) } : { status: 'needs-evidence' },
+          familyPricing: deps.readFamilyPricing?.(input, storage, asOf),
+          indicative: deps.readIndicative?.(input, storage, asOf),
         });
       },
     } }, resolved);

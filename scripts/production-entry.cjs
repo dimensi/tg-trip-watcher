@@ -43,7 +43,7 @@ function installFakeTransports() {
     }
     if (method === 'deleteWebhook' || method === 'answerCallbackQuery') return reply(true);
     if (method === 'sendMessage') {
-      if (payload.text.includes('91000')) {
+      if (payload.text.includes('Статус бота')) {
         send({ type: 'reply-pending' });
         return new Promise((_resolve, reject) => {
           init.signal?.addEventListener('abort', () => {
@@ -258,7 +258,7 @@ async function verify() {
   try {
     start();
     await until(() => ready(socket), 'unbound readiness');
-    for (const asset of ['index.html', 'app.js', 'style.css']) assert.ok(existsSync('/app/assets/mini-app/' + asset));
+    for (const asset of ['index.html', 'app.js', 'style.css']) assert.ok(existsSync(resolve('assets/mini-app', asset)));
     checkLegacyHistory();
     assert.ok(seen('command-menu'));
     assert.equal(seen('connect'), false);
@@ -268,9 +268,14 @@ async function verify() {
     await step('Активные поиски:', () => command('/start'));
     assert.equal(JSON.parse(readFileSync(config)).chatId, owner);
     assert.ok(seen('connect'));
-    assert.equal(JSON.parse(rows("SELECT data FROM profiles WHERE id='legacy'")[0].data).filters.maxPrice, 80000);
-    await step('90000', () => command('/setprice 90000'));
-    assert.equal(JSON.parse(rows("SELECT data FROM profiles WHERE id='legacy'")[0].data).filters.maxPrice, 90000);
+    const stale = ['/filters', '/setprice 90000', '/nights 7', '/dates 2027-01-01 2027-12-31',
+      '/addcity Казань', '/rmcity Казань', '/addarrcity Пекин', '/rmarrcity Пекин', '/resetfilters'];
+    const before = messages().length;
+    for (const text of stale) command(text);
+    const firstHome = await step('Активные поиски: 0', () => command('/travel'));
+    assert.equal(messages().length, before + 1);
+    assert.doesNotMatch(firstHome.text, /Прежний фильтр/);
+    assert.deepEqual(rows('SELECT id FROM profiles WHERE data IS NOT NULL'), []);
     await step('Добавлен', () => command('/addchannel @approved_trips'));
     await until(() => ready(socket), 'checkpointed Telegram source');
     const menuHome = await step('Активные поиски:', () => command('/travel'));
@@ -297,24 +302,37 @@ async function verify() {
     const preview = await previewPost(secondPrompt);
     assert.equal(rows('SELECT count(*) AS n FROM inbox')[0].n, 0);
     await step('Готово.', () => click(preview, 'Подтвердить'));
+    await until(() => rows('SELECT id FROM versions').length, 'manual import projected without a search');
+    assert.deepEqual(rows('SELECT id FROM delivery'), []);
+    const { TravelStore } = appRequire('./storage');
+    const store = new TravelStore(dbPath);
+    try {
+      assert.ok(store.saveProfile(String(owner), null, { kind: 'native', profile: {
+        id: 'native', hard: { originIds: ['KZN'] }, preferred: {},
+        travelers: [{ id: 'adult', role: 'adult', age: { kind: 'age', years: 31, asOf: '2026-12-01' } }],
+        rooms: [{ id: 'room', travelerIds: ['adult'] }], notifications: { timeZone: 'UTC', mode: { kind: 'instant' } },
+      } }));
+    } finally { store.close(); }
     const receipt = await until(() => rows("SELECT outcome FROM delivery WHERE state='receipt'")[0], 'verified delivery receipt');
     const notification = messages().find(message => String(message.message_id) === JSON.parse(receipt.outcome).messageId);
     assert.equal(notification?.chat.id, owner);
-    assert.equal(JSON.parse(rows("SELECT \"match\" FROM matches WHERE profile='legacy'")[0].match).status, 'eligible');
+    assert.equal(JSON.parse(rows("SELECT \"match\" FROM matches WHERE profile='native'")[0].match).status, 'eligible');
     assert.equal(events.filter(event => event.type === 'lookup').length, 3);
     await stop();
     assert.ok(seen('destroy'));
 
+    const oldConfig = { ...JSON.parse(readFileSync(config)), filters: { departureCities: ['Казань'], arrivalCities: ['Пекин'] } };
+    writeFileSync(config, JSON.stringify(oldConfig));
     start();
     await until(() => ready(socket), 'saved-session readiness after restart');
     assert.ok(seen('connect'));
     child.send({ type: 'live' });
     await until(() => rows('SELECT count(*) AS n FROM raw_observations')[0].n >= 2, 'duplicate live capture after restart');
-    await step('Макс. цена', () => command('/filters'));
+    await step('Активные поиски: 1', () => command('/travel'));
     assert.equal(rows('SELECT count(*) AS n FROM inbox')[0].n, 1);
     assert.equal(rows("SELECT count(*) AS n FROM delivery WHERE state='receipt'")[0].n, 1);
     checkLegacyHistory();
-    assert.equal(JSON.parse(rows("SELECT data FROM profiles WHERE id='legacy'")[0].data).filters.maxPrice, 90000);
+    assert.deepEqual(rows('SELECT id FROM profiles WHERE data IS NOT NULL'), [{ id: 'native' }]);
     const pasteMenuHome = await step('Активные поиски:', () => command('/travel'));
     const pasteMenu = await step('Настройки поездок', () => click(pasteMenuHome, 'Настройки'));
     const pastePrompt = await step('Пришлите текст', () => click(pasteMenu, 'Добавить объявление'));
@@ -334,12 +352,11 @@ async function verify() {
     assert.equal(parsedPaste.candidates[0].terms.originId, 'MOW');
     const pasted = JSON.parse(manual.offer);
     assert.ok(pasted.contributions[0].candidate.sources[0].links.includes(booking));
-    await until(() => rows(`SELECT json_extract("match",'$.status') AS status FROM matches WHERE version='${pasted.versionId}'`)[0]?.status === 'ineligible',
-      'legacy filters use the live listing city, not the ignored example');
+    await until(() => rows(`SELECT json_extract("match",'$.status') AS status FROM matches WHERE version='${pasted.versionId}'`)[0]?.status === 'needs-evidence',
+      'native search uses the live listing city, not the ignored example');
     await until(() => ready(socket), 'readiness after manual paste and projection');
-    command('/setprice 91000');
+    command('/status');
     await until(() => seen('reply-pending'), 'stalled interactive reply');
-    assert.equal(JSON.parse(rows("SELECT data FROM profiles WHERE id='legacy'")[0].data).filters.maxPrice, 91000);
     await stop();
     assert.ok(seen('reply-aborted'));
     assert.ok(seen('destroy'));
@@ -348,9 +365,9 @@ async function verify() {
     await stop({ polling: false });
     assert.ok(seen('fx-abort'));
     assert.equal(seen('connect'), false);
-    console.log('Compiled production entry passed: legacy tour and receipt preserved, owner binding, legacy profile edited, saved restart, current lease preview/import, one verified new receipt, readiness and joined shutdown.');
+    console.log('Compiled production entry passed: legacy tour and receipt preserved, owner binding, retired commands ignored, native search preserved on restart, current lease preview/import, one verified new receipt, readiness and joined shutdown.');
     console.log('SIGTERM during initial CBR prefetch canceled the fake FX request and exited before polling.');
-    console.log('Pasted booking survived projection, the ignored listing did not supply legacy operands, and SIGTERM canceled the pending command reply.');
+    console.log('Pasted booking survived projection, the ignored listing did not supply native match evidence, and SIGTERM canceled the pending command reply.');
   } catch (error) {
     if (existsSync(dbPath)) {
       for (const table of ['jobs', 'parse_results', 'matches', 'delivery']) {

@@ -168,7 +168,9 @@ function fixture(parse: (message: RawSourceMessage, signal: AbortSignal) => Prom
   const queueEvaluations = (message: RawSourceMessage, profileIds: string[]) => {
     for (const profileId of profileIds) pending.push(track({ kind: 'evaluate', snapshotFence: 'snapshot', input: {
       ownerId: 'owner', profileId, profileRevision: 1, profileGeneration: 1, offer: current(message).offer,
-      profile: { kind: 'legacy', filters: { departureCities: [], arrivalCities: [] }, notifications: 'instant' },
+      profile: { kind: 'native', profile: { id: profileId, hard: {}, preferred: {},
+        travelers: [{ id: 'a', role: 'adult', age: { kind: 'age', years: 30, asOf: '2026-01-01' } }],
+        rooms: [{ id: 'r', travelerIds: ['a'] }], notifications: { timeZone: 'UTC', mode: { kind: 'instant' } } } },
       observations: [], previous: [],
     } }));
   };

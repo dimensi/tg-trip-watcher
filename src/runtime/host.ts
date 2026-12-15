@@ -14,10 +14,9 @@ import type { TravelPipeline, TravelPipelineDependencies } from '../services/tra
 import type { TravelStore } from '../storage';
 import type { TelegramSourceClient } from '../telegram/sourceAdapter';
 import { telegramSource } from '../telegram/sourceMessage';
-import type { TourFilters } from '../types/tour';
 import { createBotRuntimeAttachment, type BotRuntimePorts } from './bot';
 import { createTravelLifecycle, type TravelLifecycleOptions } from './lifecycle';
-import { createMatchingRuntime, matchingRate, migrateLegacyFilters, updateLegacyProfile, type MatchingDependencies } from './matching';
+import { createMatchingRuntime, matchingRate, type MatchingDependencies } from './matching';
 import { tezFamilyScope } from './sourcesTez';
 import { createMatchingItineraries, type ItineraryEvidence } from './matchingItineraries';
 
@@ -53,7 +52,6 @@ export interface TravelHostConfig {
   /** Persist the private chat using the configuration owner's current authorization. */
   bindPrivateChat(chatId: number): void;
   channels(): readonly string[];
-  legacyFilters(): TourFilters;
   commands?: { read(): JsonConfig; updateChannels(channels: string[]): void };
 }
 
@@ -130,7 +128,6 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
   function initializeOwner() {
     const current = privateOwner();
     if (current === null || !storage || current === boundOwner) return;
-    migrateLegacyFilters(storage, String(current), config.legacyFilters());
     storage.bindRecipient(String(current), String(current));
     boundOwner = current;
   }
@@ -264,21 +261,11 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
     }
     if (privateOwner() === ctx.chat.id) await ctx.reply(message);
   });
-  commands.command('resetfilters', async ctx => {
-    const { db, ownerId } = ownerStorage();
-    const legacy = db.getProfile(ownerId, 'legacy');
-    if (legacy?.data.kind === 'legacy' && !db.deleteProfile(ownerId, legacy.profileId, legacy.revision)) {
-      throw new Error('Legacy profile changed');
-    }
-    await ctx.reply('✅ Старые фильтры сброшены.');
-  });
   if (config.commands) {
     const settings = config.commands;
     function readCommandConfig() {
-      const { db, ownerId } = ownerStorage();
-      const legacy = db.getProfile(ownerId, 'legacy');
-      return { ...settings.read(), filters: legacy?.data.kind === 'legacy'
-        ? legacy.data.filters : { departureCities: [], arrivalCities: [] } };
+      ownerStorage();
+      return settings.read();
     }
     setupCommands(commands, () => {
       const source = lifecycle.health().source;
@@ -287,10 +274,6 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
       const previous = readCommandConfig();
       const next = structuredClone(previous);
       update(next);
-      if (JSON.stringify(previous.filters) !== JSON.stringify(next.filters)) {
-        const { db, ownerId } = ownerStorage();
-        if (!db.saveLegacyFilters(ownerId, next.filters)) throw new Error('Legacy profile was converted');
-      }
       if (JSON.stringify(previous.telegram.channels) !== JSON.stringify(next.telegram.channels)) {
         if (next.telegram.channels.some(alias => !channelAlias.test(alias))) throw new Error('Invalid Telegram channel');
         settings.updateChannels(next.telegram.channels);
@@ -444,11 +427,6 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
       changeProfile(change: Parameters<TravelPipeline['changeProfile']>[1]) {
         const { ownerId } = ownerStorage();
         return lifecycle.application().changeProfile(ownerId, change);
-      },
-      replaceLegacyProfile(profile: Parameters<typeof updateLegacyProfile>[2], expectedRevision: number) {
-        const { ownerId } = ownerStorage();
-        const { queries, changeProfile } = lifecycle.application();
-        return updateLegacyProfile({ listProfiles: queries.listProfiles, changeProfile }, ownerId, profile, expectedRevision, clock());
       },
       rankItineraries(...args: Parameters<ReturnType<typeof itineraries>['rank']> extends
         [string, ...infer Input] ? Input : never) {

@@ -11,7 +11,7 @@ import { resolveTravelPipelineOptions, type TravelPipelineOptions } from '../ser
 import type { TravelStore } from '../storage';
 import { createSQLiteBotPorts, offerCardInput, type BotRuntimePorts } from './botPorts';
 
-import { destinationsOf, trustedDestinations, type SearchAi } from './searchAi';
+import { destinationsOf, type SearchAi } from './searchAi';
 import { startMiniApp, type MiniAppConfig } from './miniApp';
 import { initialReport, projectReport, reportText } from '../reports/projection';
 
@@ -133,12 +133,11 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
       searchAi?.setActive(() => {
         const owner = access.ownerUserId();
         if (owner === null || !recipientActor({chatId:String(owner)}) || !bound({ownerUserId:owner,chatId:owner})) return [];
-        return instance.listProfiles(String(owner)).flatMap(({ profileId, data }) => {
-          const destinations = data.kind === 'native' ? (data.preferences?.enabled !== false &&
-            data.profile.notifications.mode.kind !== 'off' ? destinationsOf(data.profile) : null)
-            : data.notifications === 'instant' ? trustedDestinations(data.filters.arrivalCities ?? []) : null;
-          return destinations === null ? [] : [{ owner:String(owner), id:profileId,destinations }];
-        });
+        return instance.listProfiles(String(owner)).flatMap(({ profileId, data }) =>
+          data.preferences?.enabled === false ? [] : [{
+            owner: String(owner), id: profileId, destinations: destinationsOf(data.profile),
+            keywords: data.profile.notifications.mode.kind !== 'off',
+          }]);
       });
       if (miniApp) app = startMiniApp(miniApp,{ports, token:bot.token, bound, monitoring, clock, costs, searchAi, sourceCount: options.sourceCount,
         report: ({ownerUserId}) => reportText(projectReport(instance,String(ownerUserId),initialReport,clock()),12_000),

@@ -127,8 +127,7 @@ async function openHost(t: TestContext, ports: Ports, {
   });
   const host = createTravelHost(bot, {
     databasePath, config: { authorization: { ownerUserId: () => chat.id, configuredChatId: () => chat.id },
-      bindPrivateChat: () => assert.fail('Fixture already bound'), channels: () => ['@fixture_channel'],
-      legacyFilters: () => ({ departureCities: [], arrivalCities: [] }) },
+      bindPrivateChat: () => assert.fail('Fixture already bound'), channels: () => ['@fixture_channel'] },
     parsing: { parser: { version: parser.version, parse(message, context) {
       calls.push(message);
       return parser.parse(message, context);

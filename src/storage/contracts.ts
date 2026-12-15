@@ -1,5 +1,4 @@
 import type { CandidateRef, DealScore, DeliveryLease, FxProvenance, OfferMatch, OfferVersion, ParseResult, PriceObservation, RawSourceMessage, SearchProfile } from '../domain';
-import type { TourFilters } from '../types/tour';
 
 export interface StorageOptions {
   familyReviewCurrent?: (reviewId: string, peerId: string) => boolean;
@@ -115,9 +114,7 @@ export interface ProfilePreferences {
   instantExceptionalDeals: boolean;
 }
 
-export type ProfileData =
-  | { kind: 'native'; profile: SearchProfile; preferences?: ProfilePreferences }
-  | { kind: 'legacy'; filters: TourFilters; notifications: 'off' | 'instant' };
+export type ProfileData = { kind: 'native'; profile: SearchProfile; preferences?: ProfilePreferences };
 
 export type OwnerMutation =
   | { kind: 'save-profile'; profile: SearchProfile; preferences: ProfilePreferences; expectedRevision: number | null }

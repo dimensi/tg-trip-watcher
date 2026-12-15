@@ -78,7 +78,7 @@ export function openSearchAi(path: string, transport?: Transport, costs?: Pick<O
   const scopeOf = (destinations: readonly string[]) => JSON.stringify([...new Set(destinations)].sort());
   const inflight = new Map<string, Promise<string[]>>();
   const drafts = new Set<Promise<SearchDraftChoice[]>>();
-  let active: () => readonly { owner: string; id: string; destinations: readonly string[] }[] = () => [];
+  let active: () => readonly { owner: string; id: string; destinations: readonly string[]; keywords?: boolean }[] = () => [];
   let closed = false;
   const abort = new AbortController();
 
@@ -138,7 +138,9 @@ export function openSearchAi(path: string, transport?: Transport, costs?: Pick<O
     setActive(read: typeof active) { active = read; },
     shouldSkip(text: string) {
       try {
-        const searches = active();
+        const enabled = active();
+        if (!enabled.length) return true;
+        const searches = enabled.filter(search => search.keywords !== false);
         const groups = searches.map(search => get(search.owner, search.id, search.destinations));
         if (!groups.length || searches.some(search => !search.destinations.length) || groups.some(group => !group.length)) return false;
         if (matchesKeywords(text,[...groups.flat(),...cleanKeywords(stage1GeoAliases(searches.flatMap(search => [...search.destinations])))])) return false;
@@ -150,7 +152,7 @@ export function openSearchAi(path: string, transport?: Transport, costs?: Pick<O
     skipped: () => Number(skipTotal.get()),
     async sync() {
       if (closed || !transport) return;
-      const next = active().find(search => search.destinations.length && !cached.get(scopeOf(search.destinations))
+      const next = active().find(search => search.keywords !== false && search.destinations.length && !cached.get(scopeOf(search.destinations))
         && !edited.get(search.owner,search.id,scopeOf(search.destinations)));
       if (next) await generate(next.destinations);
     },

@@ -8,7 +8,6 @@ import { rootLogger } from './logging/logger';
 import { runTravelRuntime } from './runtime/bootstrap';
 import { createStage1HostPorts } from './runtime/parsing';
 import { readProductionPricing } from './runtime/productionPricing';
-import { readLegacyTour } from './runtime/productionEvidence';
 import { publicPostPolicy, readProductionSources } from './runtime/productionSources';
 import { createTravelHostWithSources } from './runtime/sources';
 import { openAiWholePostTransport, wholePostParser } from './runtime/wholePost';
@@ -48,7 +47,7 @@ async function main() {
         ...stage1,
         approveA: request => stage1.approveA(request) && publicPosts.approveRevision(request.revision),
       },
-      matching: { ...matching, readLegacyTour, ...readProductionPricing(process.env.TRIP_FAMILY_PRICE_EVIDENCE, username => {
+      matching: { ...matching, ...readProductionPricing(process.env.TRIP_FAMILY_PRICE_EVIDENCE, username => {
         const lease = lookup?.({ kind: 'username', value: username });
         return lease?.authorized() ? channelPeerId(lease.peer.channelId) : undefined;
       }) },

@@ -37,7 +37,6 @@ function make(t: TestContext, settings: {
   beforeConnect?(): void | Promise<void>;
   beforeDestroy?(): void | Promise<void>;
   databasePath?: string;
-  legacyCity?: string;
   existingBot?: Bot;
   api?(method: string, payload: unknown, signal: Parameters<BotApi['getMe']>[0]): unknown;
 } = {}) {
@@ -92,7 +91,6 @@ function make(t: TestContext, settings: {
       authorization: { ownerUserId: () => 101, configuredChatId: () => bindings.chat },
       bindPrivateChat: chat => { bindings.chat = chat; },
       channels: () => bindings.channels,
-      legacyFilters: () => ({ departureCities: settings.legacyCity ? [settings.legacyCity] : [], arrivalCities: [] }),
     },
     parsing: { parser: { version: 'probe-v1', async parse(message) {
       return { status: 'result', result: { status: 'success', revision: message.revision, parserVersion: 'probe-v1', candidates: [] } };
@@ -336,22 +334,20 @@ test('stop cancels the real getUpdates retry-after and joins offset confirmation
   assert.equal(existsSync(socketPath), false);
 });
 
-test('invalid startup leaves the owner seed and recipient binding available for a corrected restart', async t => {
-  const first = make(t, { legacyCity: 'Before' });
+test('invalid startup leaves the recipient binding available for a corrected restart', async t => {
+  const first = make(t);
   first.bindings.channels = [' @bad_source'];
   await assert.rejects(first.host.start(), /Invalid Telegram channel configuration/);
   assert.equal(await first.host.stop(), 'stopped');
   const reader = new Database(first.databasePath, { readonly: true });
   try {
-    assert.equal(reader.prepare('SELECT count(*) FROM seeds').pluck().get(), 0);
     assert.equal(reader.prepare('SELECT count(*) FROM bindings').pluck().get(), 0);
   } finally {
     reader.close();
   }
-  const second = make(t, { databasePath: first.databasePath, legacyCity: 'After' });
+  const second = make(t, { databasePath: first.databasePath });
   await second.host.start();
-  const legacy = second.host.owner.listProfiles().find(row => row.data.kind === 'legacy');
-  assert.deepEqual(legacy?.data.kind === 'legacy' && legacy.data.filters.departureCities, ['After']);
+  assert.deepEqual(second.host.owner.listProfiles(), []);
   assert.equal(await second.host.stop(), 'stopped');
 });
 

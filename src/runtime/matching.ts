@@ -1,20 +1,17 @@
 import { createHash } from 'node:crypto';
-import type { Money, OfferMatch, OfferVersion, SearchProfile } from '../domain';
+import type { Money, OfferMatch, OfferVersion } from '../domain';
 import { stableJson } from '../storage/identity';
 import { compareHistory, type MatchingHistoryEvidence } from './matchingHistory';
 import {
-  createProfileRevision, evaluateLegacyProfile, evaluateProfile, convertLegacyFilters, type GeoResolver,
+  createProfileRevision, evaluateProfile, type GeoResolver,
 } from '../profiles';
 import { estimateFamilyPrice, type FamilyPricingOperand, type PricingPolicy } from '../pricing';
 import { validRateAt } from '../intelligence/itineraries/money';
 import type { openSQLiteTravelRuntime } from '../services/sqliteTravelRuntime';
 import type { EvaluationInput, OfferIntelligence } from '../services/travelPorts';
-import type { TourFilters } from '../types/tour';
 
 export type { ProfileData } from '../services/travelPorts';
 
-type Runtime = ReturnType<typeof openSQLiteTravelRuntime>;
-type LegacyReader = Parameters<typeof openSQLiteTravelRuntime>[1]['readLegacyTour'];
 export type MatchingFx = (request: { baseCurrency: string; quoteCurrency: string; asOf: string }) =>
   ReturnType<NonNullable<PricingPolicy['rateFor']>>;
 
@@ -27,7 +24,6 @@ export interface MatchingDependencies {
   rateFor?: MatchingFx;
   /** Clock shared with the SQLite runtime. */
   clock?: () => number;
-  readLegacyTour?: LegacyReader;
   readFamilyPricing?: Parameters<typeof openSQLiteTravelRuntime>[1]['readFamilyPricing'];
   readIndicative?: Parameters<typeof openSQLiteTravelRuntime>[1]['readIndicative'];
   familyPricingPolicy?: string;
@@ -57,14 +53,12 @@ export function matchingRate(rateFor: MatchingFx | undefined, base: Money['curre
 
 export function createMatchingRuntime(deps: MatchingDependencies): {
   intelligence: OfferIntelligence;
-  readLegacyTour?: LegacyReader;
   readFamilyPricing?: MatchingDependencies['readFamilyPricing'];
   readIndicative?: MatchingDependencies['readIndicative'];
   familyPricingPolicy?: string;
   familyReviewCurrent?: MatchingDependencies['familyReviewCurrent'];
 } {
   return {
-    readLegacyTour: deps.readLegacyTour,
     readFamilyPricing: deps.readFamilyPricing,
     readIndicative: deps.readIndicative,
     familyPricingPolicy: deps.familyPricingPolicy,
@@ -73,26 +67,6 @@ export function createMatchingRuntime(deps: MatchingDependencies): {
       evaluate(input) {
         const { ownerId, profileId, profileRevision, profile: data, offer } = input;
         const matchId = matchingId(ownerId, profileId, profileRevision, offer.versionId);
-        if (data.kind === 'legacy') {
-          const legacy = convertLegacyFilters(data.filters);
-          const outcome = legacy.state === 'disabled' ? 'disabled' : input.legacySource?.status === 'original'
-            ? evaluateLegacyProfile(legacy, input.legacySource.tour) : 'needs-evidence';
-          return {
-            match: {
-              matchId, profileId, versionId: offer.versionId,
-              status: outcome === 'matched' ? 'eligible' : outcome === 'needs-evidence' ? outcome : 'ineligible',
-              reasons: [{ constraint: 'legacyFilters', priority: 'hard',
-                outcome: outcome === 'matched' ? 'met' : outcome === 'needs-evidence' ? 'unknown' : 'unmet',
-                explanation: outcome === 'needs-evidence' ? 'The original legacy tour is unavailable.'
-                  : outcome === 'disabled' ? 'The legacy filters are inactive.'
-                    : outcome === 'matched' ? 'The original tour passes the legacy filters.'
-                      : 'The original tour fails the legacy filters.' }],
-              estimate: { status: 'unknown', explanation: 'Legacy filters do not describe a priced family.' },
-            },
-            score: { status: 'sparse', observationIds: [], explanation: 'Legacy filters do not request deal scoring.' },
-            drop: { status: 'incomparable' },
-          };
-        }
         const revision = createProfileRevision(data.profile, profileRevision);
         const asOf = input.rubBudgetFx?.asOf ?? new Date((deps.clock ?? Date.now)()).toISOString();
         const evidence = input.familyPricing ?? deps.pricingFor?.(input, asOf);
@@ -135,21 +109,4 @@ export function createMatchingRuntime(deps: MatchingDependencies): {
       },
     },
   };
-}
-
-/** Import the original settings through C's durable one-time seed. */
-export function migrateLegacyFilters(
-  storage: Pick<Runtime['storage'], 'seedLegacyProfile'>, ownerId: string, filters: TourFilters, profileId = 'legacy',
-) {
-  return storage.seedLegacyProfile(ownerId, filters, profileId);
-}
-
-/** Replace a legacy snapshot with an explicitly supplied native profile through C's CAS. */
-export function updateLegacyProfile(
-  store: Pick<Runtime['store'], 'listProfiles' | 'changeProfile'>, ownerId: string,
-  profile: SearchProfile, expectedRevision: number, now: number,
-): boolean {
-  const current = store.listProfiles(ownerId).find(({ profileId }) => profileId === profile.id);
-  return current?.data.kind === 'legacy' && current.revision === expectedRevision
-    && store.changeProfile(ownerId, { kind: 'upsert', profile, expectedRevision }, now);
 }

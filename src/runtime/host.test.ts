@@ -11,10 +11,8 @@ import type { Message } from 'grammy/types';
 import { Api } from 'telegram';
 import { returnBigInt } from 'telegram/Helpers';
 import type { SearchProfile } from '../domain';
-import { matchesFilters } from '../filters/tourFilters';
 import { parsed, raw } from '../services/travelTestFixtures';
 import type { TelegramSourceClient } from '../telegram/sourceAdapter';
-import type { ParsedTour } from '../types/tour';
 import { createTravelHost, type TravelHostOptions } from './host';
 
 const owner = { id: 101, first_name: 'Owner', is_bot: false } as const;
@@ -86,23 +84,17 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   } as unknown as TelegramSourceClient;
   type ReplyTarget = Message.TextMessage & { reply_to_message: undefined };
   const sends: { chatId: number | string; message: ReplyTarget }[] = [];
-  const filters = { maxPrice: 120, minNights: 4, departureCities: ['Казань'], arrivalCities: ['  анти  '] };
-  const original: ParsedTour = { destination: 'Анталья', departureCities: ['КАЗАНЬ'], price: 120, nights: 4,
-    dateStart: '2026-11-01', dateEnd: '2026-11-05', confidence: 1 };
-  const misses = { ...original, departureCities: ['Казань '] };
   const options: TravelHostOptions<TelegramSourceClient> = {
     databasePath, config: {
       authorization: { ownerUserId: () => owner.id, configuredChatId: () => configured },
       bindPrivateChat(chatId) { configured = chatId; },
       channels: () => channels,
-      legacyFilters: () => filters,
     },
     parsing: { parser: { version: 'fixture-1', async parse(message) {
       parses++;
       return { status: 'result', result: parsed(message) };
     } } },
-    matching: { geo: { resolve: () => undefined, contains: () => undefined },
-      readLegacyTour: ({ offer }) => offer.contributions[0].ref.revision.post.peerId === '1' ? original : misses },
+    matching: { geo: { resolve: () => undefined, contains: () => undefined } },
     itinerary: { airport: () => undefined, verify: () => undefined },
     manual: { previewManualImport: async () => ({ fields: [], gaps: [] }) },
     session: {
@@ -177,12 +169,9 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   assert.equal(configured, null);
   await instance.command('/start');
   assert.equal(configured, owner.id);
-  assert.match(sends.at(-1)!.message.text, /Активные поиски: 0\nПрежний фильтр: включён/);
+  assert.match(sends.at(-1)!.message.text, /Активные поиски: 0/);
   await instance.press('Мои поиски');
-  assert.match(sends.at(-1)!.message.text, /Макс. цена: 120 ₽/);
-  assert.match(sends.at(-1)!.message.text, /Города вылета: Казань/);
-  assert.match(sends.at(-1)!.message.text, /\/filters/);
-  assert.doesNotMatch(sends.at(-1)!.message.text, /Профилей пока нет/);
+  assert.match(sends.at(-1)!.message.text, /Профилей пока нет/);
   channels = ['@fixture_channel'];
   await instance.command('/reload');
   assert.deepEqual(resolutions, channels);
@@ -195,14 +184,14 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   await instance.reply('@catalog_channel');
   await instance.press('Подтвердить');
   assert.deepEqual(resolutions, ['@fixture_channel', '@fixture_channel', '@catalog_channel']);
-  assert.deepEqual(instance.host.owner.listProfiles()[0]?.data, { kind: 'legacy', filters, notifications: 'instant' });
+  assert.deepEqual(instance.host.owner.listProfiles(), []);
   assert.ok(instance.host.owner.changeProfile({ kind: 'upsert', profile, expectedRevision: null }));
   assert.ok(instance.host.owner.changeProfile({ kind: 'upsert', profile: budgetProfile, expectedRevision: null }));
   await instance.command('/travel');
-  assert.match(sends.at(-1)!.message.text, /Активные поиски: 2\nПрежний фильтр: включён/);
+  assert.match(sends.at(-1)!.message.text, /Активные поиски: 2/);
   assert.match(sends.at(-1)!.message.text, /Каналы мониторинга: 2/);
   await instance.press('Мои поиски');
-  assert.match(sends.at(-1)!.message.text, /Прежний фильтр: включён/);
+  assert.doesNotMatch(sends.at(-1)!.message.text, /Прежний фильтр/);
   assert.ok(sends.at(-1)!.message.reply_markup?.inline_keyboard.flat().some(button => button.text === '● family'));
   instance.host.ingest.acceptMessage(raw());
   const notification = () => sends.find(({ message }) => message.reply_markup?.inline_keyboard?.flat()
@@ -212,7 +201,6 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   assert.equal(String(sent.chatId), String(owner.id));
   assert.equal(offers(profile.id).length, 1);
   assert.equal(offers(budgetProfile.id).length, 0);
-  assert.equal(offers('legacy').length, Number(matchesFilters(original, filters)));
   assert.deepEqual(rows<{ state: string }>('SELECT state FROM delivery'), [{ state: 'receipt' }]);
   assert.deepEqual(rows<{ status: string; estimate: string }>(`SELECT json_extract(match, '$.status') AS status,
     json_extract(match, '$.estimate.status') AS estimate FROM matches WHERE profile = 'budget'`),
@@ -234,7 +222,6 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   await instance.click(sent.message, action.callback_data);
   assert.ok(sends.length > sendCount);
   await instance.command('/travel');
-  assert.equal(offers('legacy').length, Number(matchesFilters(original, filters)) + Number(matchesFilters(misses, filters)));
 
   channels = [];
   await instance.host.reloadSources();
@@ -254,11 +241,5 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   assert.equal(sends.filter(({ message }) => message.reply_markup?.inline_keyboard?.flat()
     .some(button => 'callback_data' in button && button.text.includes('избранное'))).length, 1);
 
-  await instance.command('/resetfilters');
-  assert.equal(instance.host.owner.listProfiles().some(({ profileId }) => profileId === 'legacy'), false);
-  assert.equal(await instance.host.stop(), 'stopped');
-  instance = open();
-  await instance.host.start();
-  assert.equal(instance.host.owner.listProfiles().some(({ profileId }) => profileId === 'legacy'), false);
   assert.equal(offers(profile.id).length, 2);
 });

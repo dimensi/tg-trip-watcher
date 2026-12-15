@@ -1354,12 +1354,14 @@ export class TravelStore {
     return this.db.transaction(() => this.ownerDetails(ownerId, selection, profileId, history, this.clock(), retained, includeHidden || retained))();
   }
 
-  public compareOwnerOfferDetails(ownerId: string, selections: readonly (OfferSelection & { history: boolean })[]) {
+  public compareOwnerOfferDetails(ownerId: string, selections: readonly (OfferSelection & { history: boolean; profileId?: string })[]) {
     id.parse(ownerId);
     return this.db.transaction(() => {
       const now = this.clock();
-      return selections.map(({ history, ...selection }) =>
-        this.ownerDetails(ownerId, offerSelection.parse(selection), undefined, history, now));
+      return selections.map(({ history, profileId, ...selection }) => {
+        const details = this.ownerDetails(ownerId, offerSelection.parse(selection), profileId, history, now);
+        return details?.hidden ? undefined : details;
+      });
     })();
   }
 

@@ -18,6 +18,7 @@ export type ReportView = {
   title: string;
   subtitle: string;
   freshness: string;
+  highlight?: { week: string; amount: string; unit: string; difference?: string; firstWeek: string };
   sections: readonly ReportSection[];
 };
 
@@ -316,7 +317,7 @@ async function chartContent(section: ChartSection): Promise<Element[]> {
   ]));
   const verticalTicks = Math.round((axis.max - axis.min) / axis.interval);
   const yLabels = Array.from({ length: verticalTicks + 1 }, (_, i) => box(
-    [label(tickText(Number((axis.max - i * axis.interval).toPrecision(10))), 10, 1, { color: MUTED })],
+    [label(tickText(Number((axis.max - i * axis.interval).toPrecision(10))), 12, 1, { color: MUTED })],
     {
       position: 'absolute', width: GRID.left - 6, justifyContent: 'flex-end',
       left: 0, top: GRID.top - 6 + i * (PLOT_HEIGHT - GRID.top - GRID.bottom) / verticalTicks,
@@ -334,7 +335,7 @@ async function chartContent(section: ChartSection): Promise<Element[]> {
     const source = section.labels[index];
     const day = /^\d{1,2} [а-яё]+(?=[, ]|$)/iu.exec(source)?.[0];
     const text = shorten(day ?? source, indexes.length > 1 ? 12 : 22);
-    return box([label(text, 10, 2, { color: MUTED, maxWidth: width })], {
+    return box([label(text, 12, 2, { color: MUTED, maxWidth: width })], {
       width, justifyContent: 'center', position: 'absolute', left, top: 0,
     });
   });

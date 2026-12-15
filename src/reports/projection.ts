@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { sourceRevisionKey, type Money, type OfferMatch, type OfferVersion, type PriceQuote } from '../domain';
-import { compareAmounts, totalComponents } from '../intelligence/itineraries/money';
+import { absoluteDifference, compareAmounts, totalComponents } from '../intelligence/itineraries/money';
+import { placeName } from '../bot/ux/profile';
 import type { OwnerOfferDetails, TravelStore } from '../storage';
 import { sameListingHistory, type ListingHistoryStore, type ListingReader } from './listingHistory';
 import type { ReportSection, ReportView } from './render';
@@ -24,6 +25,9 @@ const money = (amount: Money) => `${short(amount.amount, 36)} ${amount.currency}
 const short = (value: string, length = 90) => Array.from(value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, ' ')).slice(0, length).join('');
 const note = (text: string): ReportSection => ({ kind: 'note', text });
 const date = (time: number) => new Date(time).toISOString().slice(0, 10);
+const longDate = (value: string) => new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',timeZone:'UTC'}).format(new Date(value));
+const axisDate = (value: string) => new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(value)).replace(/\.$/u,'');
+const displayMoney = ({amount,currency}: Money) => new Intl.NumberFormat('ru-RU',{style:'currency',currency,minimumFractionDigits:0,maximumFractionDigits:2}).format(Number(amount));
 const label = ({ terms }: OfferVersion) => short([tripType[terms.tripType], terms.destinationId ?? terms.destinationAirport,
   terms.departureDate ?? terms.checkInDate, terms.propertyId].filter(Boolean).join(' · '));
 export interface ReportSelection {
@@ -165,13 +169,12 @@ function routeLabel({ terms }: OfferVersion) {
 }
 
 function cohortTitle({ terms }: OfferVersion) {
-  const route = [terms.originAirport, terms.destinationAirport].join(' — ');
-  const transfer = terms.transferIncluded === undefined ? '' : terms.transferIncluded ? 'с трансфером' : 'без трансфера';
-  return short([route, `багаж ${terms.checkedBags}`, transfer, terms.nights && `${terms.nights} ноч.`,
-    terms.quote?.eligibility.kind === 'conditional' ? 'по условию' : '', terms.propertyId].filter(Boolean).join(' · '));
+  return [terms.originId ?? terms.originAirport, terms.destinationId ?? terms.destinationAirport]
+    .map(value => value && placeName(value)).filter(Boolean).join(' → ');
 }
 
-function calendar(entries: Entry[], priced: Priced[], today: string, profileId?: string): ReportSection[] {
+function calendar(entries: Entry[], priced: Priced[], today: string, profileId?: string) {
+  let highlight: ReportView['highlight'];
   const cohorts: { key: NonNullable<ReturnType<typeof cohortKey>>; days: Map<string, Priced>; entries: Set<Entry> }[] = [];
   for (const item of priced) {
     const departure = item.entry.details.offer.terms.departureDate;
@@ -196,17 +199,23 @@ function calendar(entries: Entry[], priced: Priced[], today: string, profileId?:
       const prior = minima.get(monday);
       if (!prior || compareAmounts(item.estimate.total,prior.estimate.total) < 0n) minima.set(monday,item);
     }
-    const weeks = [...minima].sort(([a],[b]) => a.localeCompare(b)).slice(0, 12);
+    const weeks = [...minima].sort(([a],[b]) => a.localeCompare(b));
     const first = weeks[0][1];
     const best = weeks.reduce((min, week) => compareAmounts(week[1].estimate.total,min[1].estimate.total) < 0n ? week : min);
     const amount = first.estimate.total;
+    const bestPrice = best[1].estimate.total;
+    if (!highlight) highlight = {week:longDate(best[0]),amount:displayMoney(bestPrice),unit:'На весь состав',
+      firstWeek:longDate(weeks[0][0]),
+      difference:weeks.length > 1 && compareAmounts(bestPrice,amount) < 0n ? displayMoney(absoluteDifference(bestPrice,amount)) : undefined};
+    const chartWeeks = weeks.length > 12 && !weeks.slice(0,12).includes(best) ? [...weeks.slice(0,11),best] : weeks.slice(0,12);
     return [{
       kind:'chart', chart:'bar', title:'Минимумы по неделям · ' + cohortTitle(first.entry.details.offer),
-      unit:amount.currency, labels:weeks.map(([monday])=>monday),
-      series:[{name:'Полная цена на состав',values:weeks.map(([,item])=>Number(item.estimate.total.amount))}],
+      unit:amount.currency === 'RUB' ? '₽' : amount.currency, labels:chartWeeks.map(([monday])=>axisDate(monday)),
+      series:[{name:'Полная цена на состав',values:chartWeeks.map(([,item])=>Number(item.estimate.total.amount))}],
     },{
-      kind:'calendar',title:`Самая выгодная неделя: ${best[0]} · ${familyPrice(best[1])}`,
-      days:weeks.map(([label,item]) => ({label,value:familyPrice(item),detail:'Вылет ' + item.entry.details.offer.terms.departureDate})),
+      kind:'calendar',title:'Минимумы на весь состав',
+      days:chartWeeks.map(([label,item]) => ({label:longDate(label),value:displayMoney(item.estimate.total),
+        detail:'Вылет ' + longDate(item.entry.details.offer.terms.departureDate!)})),
     }];
   });
   const individual = entries.filter(entry => !grouped.has(entry) && (entry.details.offer.terms.departureDate ?? '') >= today)
@@ -217,10 +226,10 @@ function calendar(entries: Entry[], priced: Priced[], today: string, profileId?:
   ] as const) if (group.length) sections.push({ kind: 'calendar', title,
     days: group.slice(0, displayed).map(entry => {
       const row = card(entry, profileId);
-      return { label: entry.details.offer.terms.departureDate!, value: row.value, detail: [row.detail, routeLabel(entry.details.offer)].filter(Boolean).join(' · ') };
+      return { label: longDate(entry.details.offer.terms.departureDate!), value: row.value, detail: [row.detail, cohortTitle(entry.details.offer)].filter(Boolean).join(' · ') };
     }),
   });
-  return sections;
+  return {sections,highlight};
 }
 
 function airports(entries: Entry[], profileId?: string): ReportSection[] {
@@ -337,7 +346,7 @@ export function projectReport(store: Store, ownerId: string, selection: ReportSe
   const party = profile?.row.data.kind === 'native' && profile.row.data.profile.travelers;
   const adults = party && party.filter(({ role }) => role === 'adult').length;
   const subtitle = [`Наблюдения за ${period} сут.`, filters[filter],
-    profile ? `${profile.name} · ред. ${profile.row.revision} · ${adults} взр., ${party ? party.length - Number(adults) : 0} дет.`
+    profile ? `${profile.name} · ${adults} взр., ${party ? party.length - Number(adults) : 0} дет.`
       : profileId ? 'Профиль недоступен' : 'Все профили'].join(' · ');
   const builtAt = new Date(now).toISOString().slice(0, 16).replace('T', ' ');
   const view = (sections: ReportSection[], newest?: number): ReportView => ({ title: families[family], subtitle,
@@ -362,9 +371,10 @@ export function projectReport(store: Store, ownerId: string, selection: ReportSe
   });
   const priced = exactPrices(entries, profileId);
   let sections: ReportSection[];
+  let highlight: ReportView['highlight'];
   switch (family) {
     case 'history': sections = history(store, ownerId, entries, since, now, profileId, read); break;
-    case 'calendar': sections = calendar(entries, priced, today, profileId); break;
+    case 'calendar': ({ sections, highlight } = calendar(entries, priced, today, profileId)); break;
     case 'airports': sections = airports(entries, profileId); break;
     case 'budget': sections = budget(entries, priced, profile); break;
     case 'comparison': sections = comparison(entries, priced, now, profileId); break;
@@ -390,16 +400,21 @@ export function projectReport(store: Store, ownerId: string, selection: ReportSe
   if (!entries.length) sections.push(note('В выбранном периоде нет действующих предложений для этого профиля и фильтра.'));
   if (page.nextCursor) sections.push(note(`Срез ограничен первыми ${pageSize} предложениями. Итоги относятся к этой выборке.`));
   sections.push(note('Цены наблюдались у источников. Наличие и условия покупки нужно уточнить.'));
-  return view(sections, entries.length ? Math.max(...entries.map(({ observed }) => observed)) : undefined);
+  return { ...view(sections, entries.length ? Math.max(...entries.map(({ observed }) => observed)) : undefined), highlight };
 }
 
 export function reportText(view: ReportView, limit = 3950, compact = false): string {
   const parts = compact ? [view.title, 'Наличие и условия покупки нужно уточнить.'] : [view.title, view.subtitle, view.freshness];
   const notes: string[] = [];
+  if (view.highlight) parts.push(`Самая выгодная неделя · ${view.highlight.week}\n${view.highlight.amount} · ${view.highlight.unit}`
+    + (view.highlight.difference ? `\nНа ${view.highlight.difference} дешевле недели с ${view.highlight.firstWeek}` : ''));
   for (const section of view.sections) {
     if (section.kind === 'note') (compact ? notes : parts).push(section.text);
     else if (section.kind === 'chart') parts.push(section.title, ...section.series.map(series =>
-      `${series.name}\n${section.labels.map((label, i) => `${label} · ${series.values[i] ?? '—'} ${section.unit}`).join('\n')}`));
+      `${series.name}\n${section.labels.map((label, i) => {
+        const value = series.values[i];
+        return `${label} · ${value == null ? '—' : `${value.toLocaleString('ru-RU',{maximumFractionDigits:8})} ${section.unit}`}`;
+      }).join('\n')}`));
     else parts.push(section.title, ...(section.kind === 'rows' ? section.rows : section.days).map(row =>
       [compact ? short(row.label, 32) : row.label, row.value, compact && row.detail ? short(row.detail, 80) : row.detail].filter(Boolean).join(' · ')));
   }

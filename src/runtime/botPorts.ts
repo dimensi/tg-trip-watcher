@@ -18,26 +18,28 @@ export interface BotRuntimePorts extends Pick<BotUxPorts, 'previewManualImport' 
 type OwnerCardInput = OfferCardInput & Pick<OwnerOfferDetails, 'favorite' | 'hidden' | 'unavailable'>;
 
 const selectionTuple = z.union([z.tuple([z.string().min(1), z.number().int().nonnegative(), z.boolean()]),
-  z.tuple([z.string().min(1), z.number().int().nonnegative(), z.boolean(), z.literal(true)])]);
+  z.tuple([z.string().min(1), z.number().int().nonnegative(), z.boolean(), z.literal(true)]),
+  z.tuple([z.string().min(1), z.number().int().nonnegative(), z.boolean(), z.boolean(), z.string().min(1).max(100)])]);
 const unavailable = 'Предложение уже недоступно.';
 
-function selectionId({ versionId, generation }: OfferSelection, history: boolean, unavailable?: boolean): string {
-  return Buffer.from(JSON.stringify([versionId, generation, history, ...(unavailable ? [true] : [])])).toString('base64url');
+function selectionId({ versionId, generation }: OfferSelection, history: boolean, unavailable?: boolean, profileId?: string): string {
+  return Buffer.from(JSON.stringify([versionId, generation, history,
+    ...(profileId ? [Boolean(unavailable),profileId] : unavailable ? [true] : [])])).toString('base64url');
 }
 
 function parseSelection(value: string) {
   if (value.length > 1024) return undefined;
   try {
-    const [versionId, generation, history, retained] = selectionTuple.parse(JSON.parse(Buffer.from(value, 'base64url').toString()));
-    return { selection: { versionId, generation }, history, retained };
+    const [versionId, generation, history, retained, profileId] = selectionTuple.parse(JSON.parse(Buffer.from(value, 'base64url').toString()));
+    return { selection: { versionId, generation }, history, retained, profileId };
   } catch {
     return undefined;
   }
 }
 
-export function offerCardInput(details: OwnerOfferDetails, history = false): OwnerCardInput {
+export function offerCardInput(details: OwnerOfferDetails, history = false, profileId?: string): OwnerCardInput {
   return {
-    offer: details.offer, actionId: selectionId(details.selection, history, details.unavailable),
+    offer: details.offer, actionId: selectionId(details.selection, history, details.unavailable, profileId),
     matches: details.matches.map(({ match }) => match),
     deal: details.matches.find(({ score }) => score !== undefined)?.score,
     source: { url: details.links[0] },
@@ -92,7 +94,7 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
   const offer = (actor: BotUxActor, id: string) => {
     const owner = ownerFor(actor);
     const ref = parseSelection(id);
-    const details = ref && storage.getOwnerOfferDetails(owner, ref.selection, ref.history, undefined, ref.retained, true);
+    const details = ref && storage.getOwnerOfferDetails(owner, ref.selection, ref.history, ref.profileId, ref.retained, true);
     return details && ref ? { ...offerCardInput(details, ref.history), actionId:id } : null;
   };
   return {
@@ -101,7 +103,7 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
       facts(actor, profileId) {
         const owner = ownerFor(actor);
         const family = new Map<string, Money>();
-        const source = new Map<string, Money>();
+        const source = new Map<string, {amount: Money; label: string}>();
         const add = (prices: Map<string,Money>, unit: string, amount: Money) => {
           const prior = prices.get(unit);
           if (!prior || compareAmounts(amount,prior) < 0n) prices.set(unit,amount);
@@ -124,13 +126,20 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
               ?? (offer.quoteEvidence?.original.state === 'observed' ? offer.terms.quote : undefined);
             if (quote && quote.original.kind !== 'unknown') {
               const amount = quote.original.kind === 'exact' ? quote.original.amount : quote.original.minimum;
-              add(source,`${amount.currency} · ${quoteUnit(quote)}`,amount);
+              const unit = `${amount.currency} · ${quoteUnit(quote)}`;
+              const key = `${unit} · ${quote.original.kind}`;
+              const number = (value: Money) => Number(value.amount).toLocaleString('ru-RU',{maximumFractionDigits:8});
+              if (!source.has(key) || compareAmounts(amount,source.get(key)!.amount)<0n) {
+                const value = quote.original.kind === 'range' ? `${number(amount)}–${number(quote.original.maximum)}`
+                  : (quote.original.kind === 'from' ? 'от ' : '') + number(amount);
+                source.set(key,{amount,label:`${value} ${unit}`});
+              }
             }
           }
         } while (cursor);
         const labels = (prices: Map<string,Money>) => [...prices].map(([unit, amount]) =>
           Number(amount.amount).toLocaleString('ru-RU',{maximumFractionDigits:8}) + ' ' + unit);
-        return { found, indicative, familyMinima: labels(family), sourceMinima: labels(source) };
+        return { found, indicative, familyMinima: labels(family), sourceMinima: [...source.values()].map(({label})=>label) };
       },
       overview(actor) {
         const profiles = storage.listProfiles(ownerFor(actor));
@@ -168,7 +177,7 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
           ...page, order: view === 'best' || view === 'cheapest' ? view : 'recent', favoritesOnly: view === 'favorites',
           hiddenOnly: view === 'hidden', retainUnavailable: view === 'favorites' || view === 'hidden', history,
         });
-        return { items: result.offers.map((details) => offerCardInput(details, history)), nextCursor: result.nextCursor };
+        return { items: result.offers.map((details) => offerCardInput(details, history, page.profileId)), nextCursor: result.nextCursor };
       },
       async get(actor, id) { return offer(actor, id); },
       async compare(actor, ids) {
@@ -176,7 +185,7 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
         const refs = ids.slice(0, 4).map(parseSelection);
         if (refs.some((ref) => !ref)) return unavailable;
         const cards = storage.compareOwnerOfferDetails(owner, refs.flatMap((ref) => ref
-          ? [{ ...ref.selection, history: ref.history }] : []));
+          ? [{ ...ref.selection, history: ref.history, profileId:ref.profileId }] : []));
         const rows = cards.map((details, index) => {
           if (!details) return `${index + 1}. ${unavailable}`;
           const history = refs[index]?.history ?? false;
@@ -225,7 +234,7 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
           const ref = parseSelection(mutation.id);
           if (!ref) return { status: 'conflict' };
           return { status: storage.applyOwnerMutation(owner, requestId, {
-            kind: 'offer-disposition', selection: ref.selection, disposition: mutation.disposition,
+            kind: 'offer-disposition', selection: ref.selection, profileId:ref.profileId, disposition: mutation.disposition,
           }) };
         }
         case 'add-source': return updateSources(mutation);

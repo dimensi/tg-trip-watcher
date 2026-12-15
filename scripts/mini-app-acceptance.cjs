@@ -16,7 +16,9 @@ async function main() {
   const origin = 'http://localhost:4173';
   const token = 'offline-fixture-token';
   const owner = 100;
-  const clock = () => Date.UTC(2026, 11, 15);
+  const initialTime = Date.UTC(2026,11,15);
+  let time = initialTime;
+  const clock = () => time;
   const parser = createStage1HostPorts();
   const { storage, pipeline } = openSQLiteTravelRuntime(join(scratch,'travel.sqlite'),{
     ...parser.parsing,...createMatchingRuntime({...parser.matching,clock}),clock,
@@ -43,12 +45,22 @@ async function main() {
   })));
   for (let i=0;i<10;i++) await pipeline.tick();
   const app=createMiniApp({url:origin,port:4173,menu:false},{ports,token,clock,bound:()=>true,monitoring:()=>true,
-    sourceCount:()=>2,costs:()=>'',sourceSearchResults:id=>`Telegram · наблюдение активно\nTEZ TOUR · ${id==='family'?'поиск на 2 номера недоступен':'ожидается первый результат'}`,
+    sourceCount:()=>2,costs:()=>'',sourceSearchResults:id=>[
+      'TEZ TOUR', ...(id==='family' ? ['Расчёт на два номера недоступен.'] : []),
+      'Покрытие: частичное. Запросы за 24 ч: 12/16; ошибок: 1.',
+      ...Array.from({length:12},(_,i)=>`${i%2 ? 'Москва' : 'Санкт-Петербург'} → Пхукет · 2 взр. · 2027-03-${10+i}–2027-04-05 · 7–14 ноч. · ${i===11 ? 'ошибка' : 'ответ получен'}`),
+      'Ориентир за 2 взрослых, 1 номер. Заезд — не дата вылета. Аэропорты, пересадки, багаж, наличие и соответствие бюджету вашей группы не подтверждены.',
+      ...Array.from({length:6},(_,i)=>`Отель ${i+1} · Пхукет\nЗаезд 2027-03-${10+i} · 7 ноч. · ${148000+i*10000} RUB · Не полная цена: регулярный рейс подбирается отдельно, его стоимость не подтверждена. · 2026-12-15 00:00 UTC\nhttps://example.invalid/quote/${i+1}`),
+    ].join('\n'),
     report:(_actor,selection)=>projectReport(selection.family==='calendar' ? chartFixture() : storage,String(owner),selection,clock()),
     searchAi:{draft:async()=>createSearchAiFixture(),get:()=>[],skipped:()=>0}});
   const handler=app.server.listeners('request')[0];
   app.server.removeListener('request',handler);
   app.server.on('request',(req,res)=>{
+    if (req.method === 'POST' && ['/fixture-expire','/fixture-refresh'].includes(req.url)) {
+      time = initialTime + (req.url === '/fixture-expire' ? 3_601_000 : 0);
+      return res.writeHead(204).end();
+    }
     if (req.url==='/fixture-telegram.js') return res.writeHead(200,{'Content-Type':'application/javascript'}).end(
       "window.Telegram={WebApp:{initData:new URLSearchParams(location.hash.slice(1)).get('tg') ?? '',ready(){},expand(){},enableClosingConfirmation(){},disableClosingConfirmation(){}}};");
     if (req.url==='/') return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(
@@ -75,11 +87,12 @@ async function main() {
   // Other reports and the trips/offers screens read the real fixture database.
   function chartFixture() {
     const {offers}=storage.pageOwnerOfferDetails(String(owner),{profileId:'pair'});
-    const rows=offers.map((details,index)=>{
-      const depart=[8,15,22][index];
-      const fare=String([174000,151000,182000][index]);
+    function rowsFor(entries,extended) { return entries.map((details,index)=>{
+      const departure = Date.UTC(2027,2,8+index*7);
+      const iso = offset=>new Date(departure+offset*86_400_000).toISOString().slice(0,10);
+      const fare=String(extended ? index===12 ? 100000 : 200000+index*1000 : [174000,151000,182000][index]);
       const terms={...details.offer.terms,tripType:'flight',originAirport:'LED',destinationAirport:'HKT',
-        departureDate:`2027-03-${String(depart).padStart(2,'0')}`,returnDate:`2027-03-${depart+7}`,checkedBags:1,flightStops:0,
+        departureDate:iso(0),returnDate:iso(7),checkedBags:1,flightStops:0,
         quote:{...details.offer.terms.quote,original:{kind:'exact',amount:{amount:fare,currency:'RUB'}},feeCoverage:'complete',
           flightDirection:'round-trip',eligibility:{kind:'unrestricted'}}};
       delete terms.nights;
@@ -88,9 +101,10 @@ async function main() {
       return {...details,offer:{...details.offer,terms,evidence,quoteEvidence:{...details.offer.quoteEvidence,eligibility:{state:'observed'}}},
         matches:details.matches.map(row=>({...row,match:{...row.match,estimate:{status:'confirmed',total:{amount:fare,currency:'RUB'},
           inputs:details.offer.contributions}}}))};
-    });
+    }); }
     return { listProfiles:owner=>storage.listProfiles(owner), getMessage:key=>storage.getMessage(key),
-      pageOwnerOfferDetails:(_owner,query)=>({offers:query.profileId==='pair' && (!query.tripType || query.tripType==='flight') ? rows : []}) };
+      pageOwnerOfferDetails:(_owner,query)=>({offers:query.profileId!=='pair' ? [] : query.tripType==='flight'
+        ? rowsFor(Array.from({length:13},(_,i)=>offers[i%offers.length]),true) : !query.tripType ? rowsFor(offers,false) : []}) };
   }
 }
 

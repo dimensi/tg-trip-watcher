@@ -8,6 +8,7 @@ import { families, filters, initialReport, reportText, type ReportSelection } fr
 import type { ReportView } from '../reports/render';
 import { searchSummary, type BotUxActor, type BotUxPorts, type OfferView } from '../bot/ux';
 import { dateWindow, newProfile, searchPlaces } from '../bot/ux/profile';
+import { summarizeTez } from '../bot/ux/sourceSummary';
 import type { MiniAppConfig } from './miniAppConfig';
 import { destinationsOf, type SearchAi } from './searchAi';
 
@@ -103,6 +104,10 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
     const owner = actor(req);
     if (!owner) return json(res,401,{});
     if (req.headers.origin && req.headers.origin !== origin) return json(res,403,{});
+    if (req.method === 'GET' && url.pathname === '/api/profile') {
+      const profile = await ports.profiles.get(owner,z.string().min(1).max(100).parse(url.searchParams.get('id')));
+      return json(res,200,profile ? {revision:profile.revision} : null);
+    }
     if (req.method === 'GET' && url.pathname === '/api/home') {
       const profiles = await ports.profiles.list(owner,{limit:100});
       const sources = deps.sourceCount?.() ?? (await ports.sources.list(owner,{limit:100})).items.length;
@@ -118,12 +123,15 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
         return { total, more: !!cursor };
       };
       const [best, favorites] = await Promise.all([count('best'), count('favorites')]);
-      return json(res,200,{ owner: owner.ownerUserId, monitoring: monitoring(), active: overview?.active ?? profiles.items.filter(saved => saved.enabled).length, profiles: profiles.items.map(saved => ({...saved,
+      return json(res,200,{ owner: owner.ownerUserId, monitoring: monitoring(), active: overview?.active ?? profiles.items.filter(saved => saved.enabled).length, profiles: profiles.items.map(saved => {
+        const sourceResults = deps.sourceSearchResults?.(saved.profile.id);
+        return {...saved,
         summary: searchSummary(saved.profile),
         dates: saved.profile.hard.departureDates && dateWindow(saved.profile.hard.departureDates),
         facts: ports.profiles.facts?.(owner,saved.profile.id),
-        sourceResults: deps.sourceSearchResults?.(saved.profile.id),
-        keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile)) ?? [] })),
+        sourceResults, tez: summarizeTez(sourceResults),
+        keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile)) ?? [] };
+      }),
       sources, best, favorites, ai: !!searchAi, places, searchDefaults: newProfile().value });
     }
     if (req.method === 'GET' && url.pathname === '/api/offers') {
@@ -145,7 +153,7 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
       const image = await renderReport(report,{ownerId:String(owner.ownerUserId),filter:JSON.stringify(selection),freshness:report.freshness});
       if (res.destroyed) return;
       if (actor(req)?.ownerUserId !== owner.ownerUserId) return json(res,401,{});
-      return json(res,200,{text:reportText(report,12_000),image:image.toString('base64'),costs:costs(),families,filters});
+      return json(res,200,{text:reportText(report,12_000),image:image.toString('base64'),highlight:report.highlight,costs:costs(),families,filters});
     }
     if (req.method !== 'POST' || url.pathname !== '/api/action') return json(res,404,{});
     if (req.headers.origin !== origin || req.headers['content-type']?.split(';')[0] !== 'application/json') return json(res,403,{});

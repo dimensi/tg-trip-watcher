@@ -54,7 +54,11 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   const local = {diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]})};
   const ports = createSQLiteBotPorts(storage,authorization,local,clock);
   const app = createMiniApp({url:origin,port:3000,menu:false},
-    {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',sourceSearchResults:id=>`Статус ${id}`,
+    {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',sourceSearchResults:id=>[
+      `TEZ TOUR · ${id}`,'Покрытие: частичное. Запросы за 24 ч: 12/16; ошибок: 1.',
+      ...Array.from({length:12},()=> 'Санкт-Петербург → Пхукет · 2 взр. · 2027-03-10–2027-04-05 · 7–14 ноч. · ответ получен'),
+      ...Array.from({length:6},()=> 'Отель · Пхукет\nЗаезд 2027-03-10 · 7 ноч. · 148000 RUB · Не полная цена: регулярный рейс подбирается отдельно, его стоимость не подтверждена. · 2026-12-15 00:00 UTC\nhttps://example.invalid/quote'),
+    ].join('\n'),
       report:(actor,selection)=>projectReport(storage,String(actor.ownerUserId),selection,clock())});
   t.after(async()=>{await app.close();await pipeline.stop();storage.close();rmSync(dir,{force:true,recursive:true});});
   await new Promise<void>((resolve,reject) => app.server.once('error',reject).listen(socketPath,resolve));
@@ -99,7 +103,10 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   const mixed = JSON.parse((await send('/api/home',sign(owner))).body);
   assert.equal(mixed.active,1);
   assert.equal(mixed.profiles[0].name,'Семья');
-  assert.equal(mixed.profiles[0].sourceResults,'Статус family');
+  assert.match(mixed.profiles[0].sourceResults,/TEZ TOUR · family/);
+  assert.equal(mixed.profiles[0].sourceResults.match(/https:/g).length,6);
+  assert.deepEqual(mixed.profiles[0].tez,{status:'Частичное покрытие',ready:false,
+    minimum:{date:'2027-03-10',amount:'148000',currency:'RUB',terms:'Рейс отдельно · не входит в цену'}});
   bound=false;
   assert.equal((await send('/api/home',sign(owner))).status,401);
   bound=true;
@@ -119,6 +126,8 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
     }}};
   assert.equal((await send('/api/action',sign(owner),update)).status,200);
   const edited = JSON.parse((await send('/api/home',sign(owner))).body).profiles[0];
+  assert.equal((await send('/api/profile?id=family',sign(owner+1))).status,401);
+  assert.deepEqual(JSON.parse((await send('/api/profile?id=family',sign(owner))).body),{revision:edited.revision});
   assert.deepEqual(edited.profile.travelers,update.value.profile.travelers);
   assert.deepEqual(edited.profile.rooms,update.value.profile.rooms);
   assert.deepEqual(edited.profile.hard,update.value.profile.hard);
@@ -160,6 +169,13 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.deepEqual(favorites.items.map(({id}: {id: string})=>id),[items[0].id]);
   const disposition = async (name:string) => send('/api/action',sign(owner),{...change,disposition:name,requestId:randomUUID()});
   assert.equal((await disposition('dismiss')).status,200);
+  const scoped = JSON.parse((await send('/api/offers?view=history&profile=family',sign(owner))).body).items[0];
+  const [, , historyFlag, , scope] = JSON.parse(Buffer.from(scoped.id,'base64url').toString());
+  assert.equal(historyFlag,true);
+  assert.equal(scope,'family');
+  const comparison = JSON.parse((await send('/api/action',sign(owner),{kind:'compare',ids:[scoped.id,items[0].id]})).body);
+  assert.match(comparison.text,/1\. Предложение уже недоступно/);
+  assert.match(comparison.text,/2\. Предложение уже недоступно/);
   assert.equal(JSON.parse((await send('/api/offers?view=best',sign(owner))).body).items.length,0);
   assert.equal(JSON.parse((await send('/api/offers?view=hidden',sign(owner))).body).items[0].hidden,true);
   assert.equal((await disposition('restore')).status,200);
@@ -175,6 +191,7 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.equal((await send('/api/action',sign(owner),removal)).status,200);
   assert.equal((await send('/api/action',sign(owner),removal)).status,200);
   assert.equal(JSON.parse((await send('/api/home',sign(owner))).body).profiles.length,0);
+  assert.equal(JSON.parse((await send('/api/profile?id=family',sign(owner))).body),null);
   const retained = JSON.parse((await send('/api/offers?view=favorites',sign(owner))).body).items[0];
   assert.equal(retained.unavailable,true);
   assert.equal(retained.link,undefined);

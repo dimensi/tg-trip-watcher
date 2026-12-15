@@ -4,6 +4,7 @@ import { safeUserFacingUrl, telegramNoPreview } from '../../security/telegram';
 import { botUxCallbackPrefix, buildBotUxCallbackData, buildBotUxKeyboard, parseBotUxCallbackData, type BotUxButton } from './callbacks';
 import { destinationsOf, type SearchAi, type SearchDraftChoice } from '../../runtime/searchAi';
 import { interpretSearch } from './natural';
+import { summarizeTez } from './sourceSummary';
 import type {
   BotUxActor, BotUxMutation, BotUxPorts, ManualImport, OfferAction, OfferActionCallbacks, OfferCard,
   OfferDisposition, OfferView, Page, PageRequest,
@@ -612,12 +613,15 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const title = page.items.length ? 'Мои поездки' : 'Поисков пока нет.';
     const cards = page.items.map(saved => {
       const facts = ports.profiles.facts?.(actor,saved.profile.id);
-      const status = travel?.sourceSearchResults?.(saved.profile.id);
+      const tez = summarizeTez(travel?.sourceSearchResults?.(saved.profile.id));
       return [saved.name + ' · ' + (saved.enabled ? 'включён' : 'выключен'), describeTrip(saved.profile),
         facts && `Найдено: ${facts.found} · Требуют уточнения: ${facts.indicative}`,
         facts && 'Минимум на состав: ' + (facts.familyMinima.join('; ') || 'пока нет'),
         facts?.sourceMinima.length && 'Минимум источника: ' + facts.sourceMinima.join('; '),
-        status && shortened(status,430),
+        travel && 'Telegram · ' + (!saved.enabled ? 'поиск выключен' : travel.monitoring() ? 'мониторинг работает' : 'мониторинг недоступен'),
+        travel && 'TEZ TOUR · ' + tez.status,
+        tez.placement,
+        tez.minimum && `${tez.minimum.amount} ${tez.minimum.currency} · ориентир за двоих · ${tez.minimum.terms}`,
       ].filter(Boolean).join('\n');
     });
     await screen(ctx, actor, [title, ...cards].join('\n\n'), [
@@ -911,7 +915,8 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
         ...(card.hidden || !card.unavailable ? [[card.hidden ? 'Восстановить' : 'Скрыть',
           card.hidden ? (c: C, a: BotUxActor) => disposition(c,a,id,'restore') : actions.dismiss] as Button<C>] : []),
       ],
-      ...(!card.unavailable ? [[['Почему подходит', actions.details], ['К сравнению', actions.compare]] as Button<C>[]] : []),
+      ...(!card.unavailable ? [[['Почему подходит', actions.details] as Button<C>,
+        ...(!card.hidden ? [['К сравнению', actions.compare] as Button<C>] : [])]] : []),
       [['К предложениям', offerMenu], menuButton],
     ]);
   }
@@ -927,7 +932,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
 
   async function selectForCompare(ctx: C, actor: BotUxActor, id: string): Promise<void> {
     const card = await getCard(actor, id);
-    if (!card || card.unavailable) return screen(ctx, actor, 'Предложение уже недоступно.', [[menuButton]]);
+    if (!card || card.unavailable || card.hidden) return screen(ctx, actor, 'Предложение уже недоступно для сравнения.', [[menuButton]]);
     const selection = sessionFor(actor).comparison;
     if (selection.size >= comparisonLimit && !selection.has(id)) {
       return compare(ctx, actor, 'Уберите один вариант, чтобы добавить новый.');

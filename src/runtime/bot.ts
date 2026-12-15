@@ -132,14 +132,6 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
         monitoring, monitoringText: options.monitoringText, sourceCount: options.sourceCount, searchAi, costs, webApp: miniApp?.menu ? miniApp.url : undefined,
         sourceSearchResults: options.sourceSearchResults,
       });
-      searchAi?.setActive(() => {
-        const owner = access.ownerUserId();
-        if (owner === null || !recipientActor({chatId:String(owner)}) || !instance.hasRecipientBinding(String(owner), String(owner))) return [];
-        return instance.listProfiles(String(owner)).flatMap(({ profileId, revision, data }) =>
-          data.preferences?.enabled === false ? [] : [{
-            owner: String(owner), id: profileId, revision, destinations: destinationsOf(data.profile),
-          }]);
-      });
       if (miniApp) app = startMiniApp(miniApp,{ports, token:bot.token, bound, monitoring, clock, costs, searchAi, sourceCount: options.sourceCount,
         report: ({ownerUserId}) => reportText(projectReport(instance,String(ownerUserId),initialReport,clock()),12_000),
       });
@@ -152,6 +144,14 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
       });
       ux = registered;
       storage = instance;
+      searchAi?.setActive(() => {
+        const owner = access.ownerUserId();
+        if (owner === null || !recipientActor({chatId:String(owner)}) || !instance.hasRecipientBinding(String(owner), String(owner))) return [];
+        return instance.listProfiles(String(owner)).flatMap(({ profileId, data }) =>
+          data.preferences?.enabled === false ? [] : [{
+            owner: String(owner), id: profileId, destinations: destinationsOf(data.profile),
+          }]);
+      });
       return registered;
     },
     openHome: async (ctx: C) => { await ux?.open(ctx); },

@@ -722,8 +722,12 @@ export class TravelStore {
         'SELECT result_order,parser FROM projections WHERE revision=?', work.revisionKey);
       const structured = this.structuredAuthority(work.revisionKey);
       const text = this.activeTextParser();
+      // A v2 result already paid for before the upgrade may still be waiting for projection.
+      const pendingV2 = (!projection || projection.result_order < commit.commit_order)
+        && text === 'openai-whole-post-v3' && work.parserVersion === 'openai-whole-post-v2'
+        && !this.getParseResult(work.revisionKey, text) && !this.getParseResult(work.revisionKey, keywordLocalVersion(text));
       const eligible = structured ? structured === work.parserVersion : !text || text === work.parserVersion
-        || work.parserVersion === keywordLocalVersion(text) && !this.getParseResult(work.revisionKey, text);
+        || pendingV2 || work.parserVersion === keywordLocalVersion(text) && !this.getParseResult(work.revisionKey, text);
       const replace = !projection || (structured || text
         ? projection.parser !== work.parserVersion : projection.result_order < commit.commit_order);
       const activeHead = head?.revision === work.revisionKey && eligible && replace;

@@ -175,15 +175,14 @@ export function searchDraftChoice(input: string, result: z.infer<typeof draftSha
     && /(?<![\p{L}\d])(?:2|два|двое)\s+взрослых\s+и\s+(?:один\s+)?младенец\s*,?\s*плюс\s+родители/u.test(text);
   const layout = equivalentPartyLayouts(text);
   const hasRoomCount = /(?<!\p{L})номер(?:а|ов)?(?!\p{L})/u.test(text);
-  const parties = result.parties.filter(party => party.adults >= 1 && party.adults <= 12 && party.children >= 0
+  const modeledParties = result.parties.filter(party => party.adults >= 1 && party.adults <= 12 && party.children >= 0
     && party.children <= 8 && (party.rooms === null || party.rooms >= 1 && party.rooms <= party.adults)).slice(0, 3)
-    .map(party => parentGroup && party.children === 1 && (party.adults === 2 || party.adults === 4 && party.rooms === null)
-      ? { adults: 4, children: 1, rooms: 2 } : party)
     .map(party => layout && party.children === layout.children
       && (party.adults === layout.adults || layout.groups.includes(party.adults))
       ? { adults: layout.adults, children: layout.children, rooms: hasRoomCount ? party.rooms : layout.groups.length }
       : party)
     .filter((party, index, all) => all.findIndex(other => party.adults === other.adults && party.children === other.children) === index);
+  const parties = parentGroup ? [{ adults: 4, children: 1, rooms: 2 }] : modeledParties;
   if (!parties.length) issues.add('party');
   return (parties.length ? parties : [undefined]).map(party => {
     const draft = newProfile();
@@ -218,9 +217,8 @@ export function openSearchAi(path: string, transport?: Transport, costs?: Pick<O
   const scopeOf = (destinations: readonly string[]) => JSON.stringify([...new Set(destinations)].sort());
   const inflight = new Map<string, Promise<string[]>>();
   const drafts = new Set<Promise<SearchDraftChoice[]>>();
-  let active: () => readonly { owner: string; id: string; revision?: number; destinations: readonly string[] }[] = () => [];
-  let previousScope: string | undefined;
-  let keywordsEdited = false;
+  let active: () => readonly { owner: string; id: string; destinations: readonly string[] }[] = () => [];
+  let previousScopes = new Map<string, string>();
   let closed = false;
   const abort = new AbortController();
 
@@ -266,10 +264,7 @@ export function openSearchAi(path: string, transport?: Transport, costs?: Pick<O
         const generated = cleanKeywords(keywords.filter(word => !/^(?:тур|travel|tour|отель|hotel|авиабилет|trip|отдых)$/iu.test(word.trim())));
         const result = generated.length ? cleanKeywords([...generated,...stage1GeoAliases(destinations),
           ...destinations.filter(id => id.length >= 3)]) : [];
-        if (!closed) {
-          save.run(JSON.stringify(result),scope);
-          if (refresh) keywordsEdited = true;
-        }
+        if (!closed) save.run(JSON.stringify(result),scope);
         return result;
       }, () => []).finally(() => inflight.delete(scope));
     inflight.set(scope,task);
@@ -277,19 +272,19 @@ export function openSearchAi(path: string, transport?: Transport, costs?: Pick<O
   }
   function keywordGroups() {
     return active().map(({ owner, id, destinations }) => ({
-      owner, id, destinations, keywords: get(owner, id, destinations),
+      key: JSON.stringify([owner, id]), owner, id, destinations, keywords: get(owner, id, destinations),
     }));
   }
-  const scope = () => JSON.stringify(active().map(({ owner, id, revision, destinations }) =>
-    JSON.stringify([owner, id, revision, [...destinations].sort()])).sort());
+  type KeywordGroup = ReturnType<typeof keywordGroups>[number];
+  const signature = ({ destinations, keywords }: KeywordGroup) => JSON.stringify([scopeOf(destinations), [...keywords].sort()]);
+  const snapshot = (groups: KeywordGroup[]) => new Map(groups.map(group => [group.key, signature(group)]));
 
   return {
     get, generate: (destinations: readonly string[], refresh = false) => generate(destinations, refresh),
     set(owner: string, id: string, destinations: readonly string[], keywords: readonly string[]) {
       edit.run(owner,id,scopeOf(destinations),JSON.stringify(cleanKeywords(keywords)));
-      keywordsEdited = true;
     },
-    setActive(read: typeof active) { active = read; previousScope = scope(); keywordsEdited = false; },
+    setActive(read: typeof active) { active = read; previousScopes = snapshot(keywordGroups()); },
     shouldSkip(text: string) {
       try {
         const searches = keywordGroups();
@@ -303,26 +298,33 @@ export function openSearchAi(path: string, transport?: Transport, costs?: Pick<O
       } catch { return false; }
     },
     replayChanged(replay: (relevant: (message: RawSourceMessage) => boolean) => void) {
-      const current = scope();
-      if (current === previousScope && !keywordsEdited) return;
       const searches = keywordGroups();
-      if (authorizeReplay && previousScope !== undefined && searches.length) {
+      const changed = searches.filter(group => previousScopes.get(group.key) !== signature(group));
+      if (authorizeReplay && changed.length) {
         replay(message => {
           if (!authorizeReplay(message)) return false;
           const text = [message.text, message.caption].filter(Boolean).join('\n');
-          return searches.some(search => !search.destinations.length || matchesKeywords(text,
+          return changed.some(search => !search.destinations.length || matchesKeywords(text,
             [...search.keywords, ...cleanKeywords(stage1GeoAliases(search.destinations))]));
         });
       }
-      previousScope = current;
-      keywordsEdited = false;
+      previousScopes = snapshot(searches);
     },
     skipped: () => Number(skipTotal.get()),
     async sync() {
       if (closed || !transport) return;
       const next = active().find(search => search.destinations.length && !cached.get(scopeOf(search.destinations))
         && !edited.get(search.owner,search.id,scopeOf(search.destinations)));
-      if (next) await generate(next.destinations);
+      if (!next) return;
+      const scope = scopeOf(next.destinations);
+      const before = snapshot(keywordGroups().filter(group => scopeOf(group.destinations) === scope));
+      await generate(next.destinations);
+      if (closed) return;
+      // Filling an empty automatic cache is not a search edit on startup.
+      for (const group of keywordGroups()) {
+        if (scopeOf(group.destinations) === scope && before.has(group.key) && before.get(group.key) === previousScopes.get(group.key)
+          && !edited.get(group.owner, group.id, scope)) previousScopes.set(group.key, signature(group));
+      }
     },
     draft(text: string): Promise<SearchDraftChoice[]> {
       if (text.length > 1500 || !text.trim()) return Promise.resolve([]);

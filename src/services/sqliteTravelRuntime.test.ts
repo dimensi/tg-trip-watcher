@@ -562,6 +562,19 @@ test('structured authority wins both arrival orders and older provider projectio
   assert.equal(f.providerCalls, 4);
   assert.ok(f.storage.getParseResult(sourceRevisionKey(oldPending.revision), "fixture-2"));
   assert.ok(f.storage.getParseResult(sourceRevisionKey(upgraded.revision), "fixture-2"));
+
+  await f.reopen('openai-whole-post-v2');
+  const paid = raw('7');
+  f.pipeline.acceptMessage(paid);
+  await f.flush(1);
+  assert.ok(f.storage.getParseResult(sourceRevisionKey(paid.revision), 'openai-whole-post-v2'));
+  assert.deepEqual(activePrice(paid), []);
+  assert.equal(f.providerCalls, 5);
+  await f.reopen('openai-whole-post-v3');
+  await f.flush();
+  assert.deepEqual(activePrice(paid), ['70']);
+  assert.equal(f.providerCalls, 5);
+  assert.equal(f.storage.getParseResult(sourceRevisionKey(paid.revision), 'openai-whole-post-v3'), undefined);
 });
 
 test('three parser activations preserve quota, lease and parked floors from the live predecessor', async (t) => {

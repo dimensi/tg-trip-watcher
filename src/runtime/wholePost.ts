@@ -217,18 +217,20 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
         const source = prepared.fields[line.field];
         return [...line.text.matchAll(variantFacts[key])].flatMap(match => {
           const before = line.text.slice(0, match.index);
-          if (/(?:^|[^\p{L}])(?:не|кроме|до|от|или|либо|ручная кладь|доплата)\s*[:–—-]?\s*$/iu.test(before)) return [];
+          if (/(?:^|[^\p{L}])(?:не|кроме|до|от|ручная кладь|доплата)\s*[:–—-]?\s*$/iu.test(before)) return [];
           if (key === 'flightStops' && /(?<!\p{L})(?:туда|обратно|обратн\p{L}*|в одну сторону|по желанию)(?!\p{L})/iu.test(line.text)) return [];
           const start = source.offset(line.start + match.index);
           const end = source.offset(line.start + match.index + match[0].length);
           return evidence(line.field, start, end)
-            ? [{ field: line.field, start, end, value: Number(match[1] ?? match[2] ?? /^с\s/iu.test(match[0])) }] : [];
+            ? [{ field: line.field, start, end, value: Number(match[1] ?? match[2] ?? /^с\s/iu.test(match[0])),
+              alternative: /(?<!\p{L})(?:или|либо)\s*[:–—-]?\s*$/iu.test(before) }] : [];
         });
       });
       const cited = proof && proof.locators[0];
       if (!stated.success || !cited || (key === 'hotelStars' ? data.tripType === 'flight' : data.tripType === 'hotel')
         || !observed.length || observed.some(item => item.value !== stated.data.value)
-        || !observed.some(item => item.field === cited.field && item.start >= cited.span.start && item.end <= cited.span.end)) {
+        || !observed.some(item => !item.alternative && item.field === cited.field
+          && item.start >= cited.span.start && item.end <= cited.span.end)) {
         lostFields++;
         continue;
       }

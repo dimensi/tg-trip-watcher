@@ -68,15 +68,22 @@ async function until(check: () => boolean) {
 }
 
 async function openHost(t: TestContext, ports: Ports, {
-  history = [], difference, matching = {}, parser = ports.parsing.parser,
+  history = [], difference, matching = {}, parser = ports.parsing.parser, searchAi, savedSearch,
 }: {
   history?: Api.Message[];
   difference?: Api.Message;
   matching?: Partial<HostOptions['matching']>;
   parser?: HostOptions['parsing']['parser'];
+  searchAi?: HostOptions['searchAi'];
+  savedSearch?: SearchProfile;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'parse-host-'));
   const databasePath = join(dir, 'store.sqlite');
+  if (savedSearch) {
+    const saved = new TravelStore(databasePath);
+    try { assert.ok(saved.saveProfile(String(chat.id), null, { kind: 'native', profile: savedSearch })); }
+    finally { saved.close(); }
+  }
   const handlers = new Set<(update: unknown) => void>();
   const sends: { chat_id: string | number; text: string }[] = [];
   const calls: RawSourceMessage[] = [];
@@ -126,7 +133,7 @@ async function openHost(t: TestContext, ports: Ports, {
       chat, from: botInfo, text: outgoing.text } } as never;
   });
   const host = createTravelHost(bot, {
-    databasePath, config: { authorization: { ownerUserId: () => chat.id, configuredChatId: () => chat.id },
+    databasePath, searchAi, config: { authorization: { ownerUserId: () => chat.id, configuredChatId: () => chat.id },
       bindPrivateChat: () => assert.fail('Fixture already bound'), channels: () => ['@fixture_channel'] },
     parsing: { parser: { version: parser.version, parse(message, context) {
       calls.push(message);
@@ -389,12 +396,23 @@ test('ineligible or entity-owned URL text cannot supply a fare in the Telegram h
 
 test('whole-post primary retries durably and delivers an unscaled Pattaya per-person quote through the host', async t => {
   const { wholePostParser, WHOLE_POST_VERSION } = await import('./wholePost');
+  const { openSearchAi } = await import('./searchAi');
   const { readProductionPricing } = await import('./productionPricing');
   const { newProfile } = await import('../bot/ux/profile');
   const ports = createStage1HostPorts();
   let attempts = 0;
   let fallbackCalls = 0;
   let skipLocal = false;
+  let replayTicks = 0;
+  let replayAttempts = 0;
+  const ai = openSearchAi(':memory:', undefined, undefined, () => true);
+  const searchAi = { ...ai, replayChanged(replay: Parameters<typeof ai.replayChanged>[0]) {
+    ai.replayChanged(relevant => { replayAttempts++; replay(relevant); });
+    replayTicks++;
+  } };
+  const savedSearch = { ...profile('saved-search', 1, 0, { destinationIds: ['TH'] }),
+    notifications: { timeZone: 'UTC', mode: { kind: 'off' as const } } };
+  ai.set(String(chat.id), savedSearch.id, ['TH'], ['Пхукет']);
   const response = (offers: unknown[]) => ({ choices: [{ finish_reason: 'stop',
     message: { content: JSON.stringify({ offers }) } }] } as Awaited<ReturnType<ReturnType<typeof import('./wholePost').openAiWholePostTransport>>>);
   const parser = wholePostParser({ ...ports.parsing.parser, async parse() {
@@ -408,6 +426,8 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     if (++attempts === 1) throw new Error('Synthetic provider failure');
     const input = JSON.stringify(request.messages[1]);
     if (input.includes('Пляжный')) {
+      const header = input.includes('Общие условия');
+      const line = (n: number) => 'T' + (n + Number(header));
       const fact = <T,>(line: string, excerpt: string, value: T) => ({ line, excerpt, value });
       function offer(place: string, first: string, last: string, priceLine: string, basis: 'person' | 'unknown') {
         return { first, last, tripType: 'package', link: null, end: null,
@@ -416,16 +436,16 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
           price: { line: priceLine, excerpt: '80000 ₽', currency: 'RUB', kind: 'exact', amount: '80000', maximum: null, basis },
         };
       }
-      const main = { ...offer('Пхукет', 'T1', 'T3', 'T3', input.includes('с человека') ? 'person' : 'unknown'),
-        hotelStars: fact('T1', '5 звёзд', 5), checkedBags: fact('T2', 'багаж: 1 место', 1),
-        flightStops: fact('T2', 'прямой рейс', 0) };
+      const main = { ...offer('Пхукет', line(1), line(3), line(3), input.includes('с человека') ? 'person' : 'unknown'),
+        hotelStars: fact(line(1), '5 звёзд', 5), checkedBags: fact(line(2), 'багаж: 1 место', 1),
+        flightStops: fact(line(2), 'прямой рейс', 0) };
       if (input.includes('Противоречивый')) return response([{
         ...main, hotelStars: fact('T1', '4 звезды', 5), checkedBags: fact('T2', '20 кг багажа', 1),
       }]);
       return response(input.includes('Соседний') ? [main, {
-        ...offer('Бангкок', 'T4', 'T6', 'T6', 'unknown'),
-        hotelStars: fact('T1', '5 звёзд', 5), checkedBags: fact('T2', 'багаж: 1 место', 1),
-        flightStops: fact('T5', '1 пересадка', 1),
+        ...offer('Бангкок', line(4), line(6), line(6), 'unknown'),
+        hotelStars: fact(line(1), '5 звёзд', 5), checkedBags: fact(line(2), 'багаж: 1 место', 1),
+        flightStops: fact(line(5), '1 пересадка', 1),
       }] : [main]);
     }
     if (input.includes('69800P') || input.includes('66400 рублей')) {
@@ -455,7 +475,11 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   }, undefined, { test: () => skipLocal, local: { version: ports.stage1.version,
     parse: async (message, { signal }) => ports.stage1.parse(message, { signal, modelState: 'opt-in-required',
       modelPreviouslyAvailable: false }) } });
-  const f = await openHost(t, ports, { parser, matching: readProductionPricing(undefined, () => undefined) });
+  const f = await openHost(t, ports, { parser, matching: readProductionPricing(undefined, () => undefined), searchAi, savedSearch });
+  t.after(() => ai.close());
+  await until(() => replayTicks > 0);
+  assert.equal(replayAttempts, 0);
+  assert.equal(ai.shouldSkip('Анталья'), true);
   const defaults = newProfile().value.profile;
   const family = profile('thai-family', 2, 1, { ...defaults.hard, destinationIds: ['TH'] });
   f.add({ ...family, notifications: defaults.notifications, showPotentialOffers: defaults.showPotentialOffers });
@@ -519,10 +543,11 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     maxFlightStops: 0, minCheckedBags: 1, minHotelStars: 5, totalBudget: { amount: '350000', currency: 'RUB' } };
   f.add({ ...profile('strict-family', 4, 1, hard), showPotentialOffers: true });
   const beach = 'Пляжный тур: Пхукет из Петербурга; 15.03.2027; 14 ночей; отель 5 звёзд\nпрямой рейс; багаж: 1 место\n80000 ₽';
-  f.live(telegram(60, beach + ' с человека\nСоседний тур: Бангкок из Петербурга; 15.03.2027; 14 ночей\n1 пересадка\n80000 ₽'));
+  const sibling = '\nСоседний тур: Бангкок из Петербурга; 15.03.2027; 14 ночей\n1 пересадка\n80000 ₽';
+  f.live(telegram(60, beach + ' с человека' + sibling + '; Только для взрослых.'));
   f.live(telegram(61, beach));
   f.live(telegram(62, beach.replace('Пляжный', 'Противоречивый Пляжный')
-    .replace('5 звёзд', '4 звезды').replace('багаж: 1 место', '20 кг багажа; 1 пересадка')));
+    .replace('5 звёзд', '4 звезды').replace('прямой рейс; багаж: 1 место', 'прямой рейс или 1 пересадка; 20 кг багажа')));
   await until(() => f.rows(`SELECT match FROM matches WHERE profile='strict-family'
     AND json_type(match,'$.budgetReview')='object'`).length === 2);
   const [first, second] = f.results().find(result => result.revision.post.messageId === '60')!.candidates;
@@ -531,6 +556,12 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   await until(() => f.results().some(result => result.revision.post.messageId === '62'));
   const mismatched = f.results().find(result => result.revision.post.messageId === '62')!.candidates[0].terms;
   assert.deepEqual([mismatched.hotelStars, mismatched.checkedBags, mismatched.flightStops], [undefined, undefined, undefined]);
+  f.live(telegram(63, 'Общие условия: доступность уточняйте. Только для взрослых.\n' + beach + ' с человека' + sibling));
+  const familyExcluded = () => f.rows(`SELECT DISTINCT m.match_id FROM matches m JOIN appearances a ON a.version=m.version,
+      json_each(m.match,'$.reasons') reason
+    WHERE m.profile='strict-family' AND json_extract(a.offer,'$.contributions[0].ref.revision.post.messageId')='63'
+      AND json_extract(reason.value,'$.constraint')='familySuitability' AND json_extract(reason.value,'$.outcome')='unmet'`);
+  await until(() => familyExcluded().length === 2);
   const reviewStore = f.openStore();
   try {
     const visible = reviewStore.pageOwnerOfferDetails(String(chat.id), { profileId: 'strict-family' }).offers;

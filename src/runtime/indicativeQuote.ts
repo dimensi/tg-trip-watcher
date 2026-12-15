@@ -72,6 +72,16 @@ export function readIndicativeQuote(
   }
   const offset = multi && bounds?.kind === 'text' ? bounds.span.start : 0;
   const variant = multi && bounds?.kind === 'text' ? text.slice(offset, bounds.span.end) : text;
+  if (multi) {
+    const firstVariant = Math.min(...result.candidates.flatMap(candidate => {
+      const locator = candidate.evidence.tripType?.locators[0];
+      return locator?.kind === 'text' && locator.field === original.field ? [locator.span.start] : [];
+    }));
+    const header = text.slice(0, firstVariant);
+    if (indicativeTerms(header, header.length, capture.postedAt, earliest, profile.profile, children, adults).incompatible) {
+      return 'incompatible';
+    }
+  }
   const conditions = indicativeTerms(variant, original.span.end - offset, capture.postedAt, earliest, profile.profile, children, adults);
   if (conditions.incompatible || (conditions.cutoff && Date.parse(conditions.cutoff) <= Date.parse(asOf))) return 'incompatible';
   const unresolvedTerms = conditions.unresolved || quote.eligibility.kind === 'conditional';

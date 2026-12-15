@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatCompletion } from 'openai/resources/chat/completions';
 import { openSearchAi, searchDraftChoice } from './searchAi';
-import { describeProfile } from '../bot/ux/profile';
+import { describeProfile, needsInfantAge, partyInputs, withParty } from '../bot/ux/profile';
 import type { RawSourceMessage } from '../domain';
 
 const reply = (value: unknown) => ({
@@ -23,6 +23,7 @@ test('known geographic mismatch skips paid extraction, unknown and broad searche
   assert.equal(ai.shouldSkip('Горящий тур в Анталью из Москвы'),false);
   await Promise.all([ai.sync(),ai.sync()]);
   assert.equal(requests,1);
+  ai.replayChanged(() => assert.fail('Filling the startup keyword cache must not replay saved posts'));
   for (const text of ['Паттайя из Москвы','Пхукет 12 ночей','DMK из Петербурга','В Патайю из Москвы','Питер, новый курорт','из Москвы в уютный отель']) {
     assert.equal(ai.shouldSkip(text),false,text);
   }
@@ -43,17 +44,31 @@ test('known geographic mismatch skips paid extraction, unknown and broad searche
     return { text, postedAt: '2026-12-15T12:00:00Z', observedAt: '2026-12-15T12:00:00Z', entities: [], links: [],
       revision: { post: { source: 'telegram.mtproto', peerId, messageId: '1' }, contentHash: 'a'.repeat(64) } };
   }
-  let active = [first];
+  const other = { owner: 'owner', id: 'unmodified', destinations: ['TH'], revision: 1 };
+  let active = [other];
   ai.setActive(() => active);
-  active = [off];
+  active = [{ ...other, revision: 2 }];
+  ai.replayChanged(() => assert.fail('Notification-only revision must not replay saved posts'));
+  active = [{ ...other, revision: 2 }, { ...off, revision: 1 }];
   ai.replayChanged(relevant => {
     assert.equal(relevant(saved('Анталья', '-10017')), true);
     assert.equal(relevant(saved('Анталья', '-10018')), false);
     assert.equal(relevant(saved('Пхукет', '-10017')), false);
   });
   assert.equal(ai.shouldSkip('Анталья'), false);
-  assert.equal(ai.shouldSkip('Пхукет'), true);
+  assert.equal(ai.shouldSkip('Пхукет'), false);
   ai.replayChanged(() => assert.fail('Unchanged profile scope must not replay'));
+  ai.set(off.owner, off.id, off.destinations, ['Каш']);
+  ai.replayChanged(relevant => {
+    assert.equal(relevant(saved('Каш', '-10017')), true);
+    assert.equal(relevant(saved('Пхукет', '-10017')), false);
+  });
+  active = [{ ...other, revision: 2 }, { ...off, revision: 2, destinations: ['EG'] }];
+  ai.replayChanged(relevant => {
+    assert.equal(relevant(saved('Хургада', '-10017')), true);
+    assert.equal(relevant(saved('Анталья', '-10017')), false);
+    assert.equal(relevant(saved('Пхукет', '-10017')), false);
+  });
 });
 
 const now = new Date('2026-12-15T12:00:00Z');
@@ -74,9 +89,17 @@ test('grounded family criteria survive incomplete model output', () => {
   assert.equal(family.rooms, 2);
   assert.equal(family.infants, 1);
   assert.match(describeProfile(family.draft), /Подтвердите число номеров/u);
-  const [partial] = searchDraftChoice(familyRequest, { ...extracted, parties: [{ adults: 2, children: 1, rooms: 1 }] }, now);
-  assert.deepEqual(partial.draft.pendingParty, family.draft.pendingParty);
-  assert.equal(partial.rooms, 2);
+  for (const parties of [[{ adults: 2, children: 1, rooms: 1 }], [{ adults: 4, children: 0, rooms: 2 }], []]) {
+    const [partial] = searchDraftChoice(familyRequest, { ...extracted, parties }, now);
+    assert.deepEqual(partial.draft.pendingParty, family.draft.pendingParty);
+    assert.equal(partial.rooms, 2);
+    assert.equal(partial.infants, 1);
+    assert.equal(partial.childDob, undefined);
+    const { adults, children } = partyInputs(partial.draft);
+    const pendingAge = withParty({ ...partial.draft, infants: partial.infants }, adults, children);
+    assert.deepEqual(pendingAge.value.profile.travelers.find(person => person.role === 'child')?.age, { kind: 'unknown' });
+    assert.equal(needsInfantAge(pendingAge), true);
+  }
   const [uncertain] = searchDraftChoice('В Таиланд в марте или мае 2027, бюджет 350 тысяч, пусть будут родители или дети.',
     { ...extracted, parties: [], clarifications: ['party'] }, now);
   assert.equal(uncertain.draft.pendingParty, undefined);

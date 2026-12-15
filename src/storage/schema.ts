@@ -3,6 +3,7 @@ import { key, stableJson } from './identity';
 import { SearchProfileSchema, type AttributedCandidate, type ParseResult, type PriceObservation } from '../domain';
 import { deferQuiet } from '../services/travelSchedule';
 import { priceCaptureKey } from './observationCapture';
+import { installTezAlerts } from './tezAlerts';
 
 function createTours(db: Database.Database, table: 'tours' | 'tours_new'): void {
   db.exec(`CREATE TABLE ${table} (
@@ -577,6 +578,7 @@ function checkModern(db: Database.Database, version: number, layout: ReturnType<
     if (layout === 'observations') installObservationTables(reference);
     if (version >= 8) installOwnerRequests(reference);
     if (version >= 9) installFamilyPricing(reference);
+    if (version >= 11) installTezAlerts(reference);
     const query = "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE type IN ('table','index','trigger') AND sql IS NOT NULL";
     const actual = new Map((db.prepare(query).all() as SchemaEntry[]).map((entry) => [entry.name, entry]));
     const expected = reference.prepare(query).all() as SchemaEntry[];
@@ -641,7 +643,7 @@ export function openStorage(path: string, timeout = 5000): Database.Database {
     db.pragma('foreign_keys = OFF');
     db.transaction(() => {
       const version = db.pragma('user_version', { simple: true });
-      if (typeof version !== 'number' || ![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(version)) throw new Error('Unsupported storage schema version');
+      if (typeof version !== 'number' || ![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].includes(version)) throw new Error('Unsupported storage schema version');
       const layout = runtimeLayout(db, version);
       const storageVersion = version >= 7 ? 6 : layout === 'none' ? version : 3;
       if (version === 1 && (!db.prepare("SELECT 1 FROM pragma_table_info('tours') WHERE name='offer_index'").get()
@@ -698,6 +700,10 @@ export function openStorage(path: string, timeout = 5000): Database.Database {
       if (version < 10) {
         retireFilterProfiles(db);
         db.pragma('user_version = 10');
+      }
+      if (version < 11) {
+        installTezAlerts(db);
+        db.pragma('user_version = 11');
       }
       if ((db.pragma('foreign_key_check') as unknown[]).length) throw new Error('Storage contains foreign key violations');
     }).immediate();

@@ -143,7 +143,7 @@ test('concurrent processes serialize a stranded rebuild and first admission', as
   `;
   await Promise.all(Array.from({ length: 3 }, () => run(process.execPath,
     ['--import', 'tsx', '-e', code, path, JSON.stringify(message('1'))], { env: { ...process.env, DOTENV_CONFIG_PATH: '/dev/null' } })));
-  assert.equal(db.pragma('user_version', { simple: true }), 10);
+  assert.equal(db.pragma('user_version', { simple: true }), 11);
   assert.deepEqual(db.pragma('foreign_key_check'), []);
   assert.equal((db.prepare('SELECT count(*) AS n FROM inbox').get() as { n: number }).n, 1);
   assert.equal((db.prepare('SELECT count(*) AS n FROM jobs').get() as { n: number }).n, 1);
@@ -291,7 +291,7 @@ test('v9 filter retirement fences old evaluations and pending delivery across re
   db.prepare("UPDATE profiles SET data=? WHERE owner='old-owner'").run(JSON.stringify({
     kind: 'legacy', filters: { departureCities: ['Москва'], arrivalCities: ['Пекин'] }, notifications: 'instant',
   }));
-  db.exec('PRAGMA user_version=9');
+  db.exec('DROP TABLE tez_ignores; DROP TABLE tez_alerts; DROP TABLE tez_search_quotes; PRAGMA user_version=9');
 
   const migrated = open();
   assert.deepEqual(migrated.listProfiles('old-owner'), []);
@@ -374,7 +374,7 @@ test('runtime migration rolls back DDL and data after an actual SQLite capture r
   assert.equal(db.prepare("SELECT count(*) FROM sqlite_schema WHERE name='runtime_text_parser'").pluck().get(), 0);
   db.exec('DROP TRIGGER migration_fault');
   open();
-  assert.equal(db.pragma('user_version', { simple: true }), 10);
+  assert.equal(db.pragma('user_version', { simple: true }), 11);
 });
 
 function seedMigratedDelivery(store: TravelStore, bind: boolean): void {

@@ -426,7 +426,7 @@
       ],
       [
         "src/runtime/sources.test.ts",
-        "TEZ shows scoped Phuket pair quotes for a two-room family across both search pages"
+        "TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores across retries and restart"
       ],
       [
         "src/sources/sources.test.ts",

@@ -177,6 +177,7 @@ function mapRow(input: unknown, context: TezMappingContext,
   if (context.indicativeScope && context.queryScope) {
     facts['request.indicativeScope'] = context.indicativeScope;
     facts['request.queryScope'] = context.queryScope;
+    if (typeof hotelTitle === 'string' && hotelTitle.trim()) facts['hotel.name'] = hotelTitle.trim().slice(0, 200);
   }
   if (echo.departureCityId !== undefined) facts['route.cityId'] = echo.departureCityId;
   if (echo.arrivalCountryId !== undefined) facts['route.countryId'] = echo.arrivalCountryId;

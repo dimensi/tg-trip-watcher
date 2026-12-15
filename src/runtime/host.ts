@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Composer, GrammyError, type Bot, type Context } from 'grammy';
+import { Composer, GrammyError, type Bot, type Context, type MiddlewareFn } from 'grammy';
 import type { SearchAi } from './searchAi';
 import type { MiniAppConfig } from './miniApp';
 import type { OpenAiCosts } from '../reports/openAiCosts';
@@ -67,6 +67,7 @@ export interface TravelHostOptions<Client extends TelegramSourceClient>
   manual: Pick<BotRuntimePorts, 'previewManualImport' | 'previewAdmission' | 'importAdmission'>;
   sourceDiagnostics?: () => string;
   sourceSearchResults?: (profileId: string) => string | undefined;
+  sourceCallbacks?: MiddlewareFn<Context>;
   llm?: BotRuntimePorts['llm'];
   clock?: () => number;
 }
@@ -239,6 +240,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
 
   const commands = new Composer<C>();
   commands.use(ownerPrivateGate(authorization));
+  if (options.sourceCallbacks) commands.use(options.sourceCallbacks);
   commands.command('start', async ctx => {
     lifecycle.application();
     const chatId = ctx.chat.id;
@@ -294,7 +296,8 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
   // Keep retry waits inside the cancellable getUpdates call. grammY's own
   // long-poll backoff does not use its controller. Offset confirmation has no signal.
   bot.api.config.use(async (previous, method, payload, signal) => {
-    if (!signal && interactive.getStore() && (method === 'sendMessage' || method === 'editMessageText' || method === 'answerCallbackQuery')) {
+    if (!signal && interactive.getStore() && (method === 'sendMessage' || method === 'editMessageText'
+      || method === 'editMessageReplyMarkup' || method === 'answerCallbackQuery')) {
       return withRequestDeadline(interactiveTimeoutMs, pollAbort.signal as unknown as BotSignal,
         deadline => previous(method, payload, deadline));
     }
@@ -405,6 +408,10 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
       listProfiles() {
         const { db, ownerId } = ownerStorage();
         return db.listProfiles(ownerId);
+      },
+      tezContext() {
+        const { db, ownerId } = ownerStorage();
+        return db.hasRecipientBinding(ownerId, ownerId) ? { store: db.tez, ownerId } : undefined;
       },
       tezIndicativeQuotes(profile: Pick<StoredProfile, 'profileId' | 'revision'>, queries: readonly string[]) {
         const { db, ownerId } = ownerStorage();

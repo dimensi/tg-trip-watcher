@@ -41,7 +41,7 @@ export interface BotRuntimeOptions extends Omit<BotRuntimeAttachmentOptions, 'cl
   storage?: Parameters<typeof openSQLiteTravelRuntime>[3];
 }
 
-function telegramSend(api: Api): TelegramSendMethod {
+export function telegramSend(api: Api): TelegramSendMethod {
   return async ({ chat_id, text, reply_markup, ...options }, signal) => {
     try {
       // grammY's Node declarations use its polyfill type. The client reads

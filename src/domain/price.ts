@@ -4,7 +4,7 @@ import { count, date, instant, id, positiveCount, comparableId } from './common'
 const currency = z.string().regex(/^[A-Z]{3}$/);
 const decimal = z.string().regex(/^(?:0|[1-9]\d*)(?:\.\d+)?$/);
 
-function compareDecimal(a: string, b: string): number {
+export function compareDecimal(a: string, b: string): number {
   const [wholeA, fractionA = ''] = a.split('.');
   const [wholeB, fractionB = ''] = b.split('.');
   if (wholeA.length !== wholeB.length) return wholeA.length - wholeB.length;

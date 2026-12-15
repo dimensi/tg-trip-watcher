@@ -1,14 +1,19 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Bot, Context } from 'grammy';
 import { tezDiagnosticCode } from '../domain/profile';
+import { sendTelegramOnce } from '../notifier/transport';
+import { deferQuiet, scheduleNotification } from '../services/travelSchedule';
 import type { StructuredAuthorization } from '../services/travelPipeline';
 import { createTezSource, tezQueryScope, TezQuerySchema, type SourceHttpOptions, type SourceRequestAdmission, type TezFamilyAccommodation } from '../sources';
+import { compareTezQuotes, tezQuote } from '../sources/tezQuote';
 import type { StoredProfile } from '../storage';
 import type { TelegramSourceClient } from '../telegram/sourceAdapter';
 import { createTravelHost, type TravelHostOptions } from './host';
 import { createCbrPrefetch, type CbrPrefetchOptions } from './sourcesFx';
 import { createManualSources, type ApprovedTelegramPostLookup } from './sourcesManual';
 import { isTezIndicative, tezFamilyParty, tezFamilyScope, tezParserVersion, tezQueries, type TezSearchFilters } from './sourcesTez';
+import { telegramSend } from './bot';
+import { tezAlertCallbacks, tezAlertKeyboard, tezAlertText, tezPriceCaveat } from './tezNotifications';
 
 type TezSchedule = SourceHttpOptions & {
   enabled: true;
@@ -102,8 +107,9 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     approvedTelegram: target => sources.approvedTelegram ? sources.approvedTelegram(target) : host.lookupTelegram(target),
     clock, signal,
   });
-  const host = createTravelHost(bot, {
+  const host: ReturnType<typeof createTravelHost<C, Client>> = createTravelHost(bot, {
     ...options, clock,
+    sourceCallbacks: tezAlertCallbacks(() => available() ? host.owner.tezContext() : undefined),
     sourceSearchResults(profileId): string | undefined {
       const row = enabled && available() && host.owner.listProfiles().find(row => row.profileId === profileId);
       if (!row || !current(row)?.hard.destinationIds?.includes('HKT')) return;
@@ -158,6 +164,66 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     return undefined;
   }
 
+  function indicativeQuotes(row: ProfileRef, queries: SearchJob['query'][]) {
+    const state = host.owner.tezContext();
+    if (!state) return [];
+    const { store, ownerId } = state;
+    const scope = tezFamilyScope(ownerId, row.profileId, row.revision);
+    const keys = queries.map(tezQueryScope);
+    const now = clock();
+    const today = new Date(now).toISOString().slice(0, 10);
+    const ignored = store.ignores(ownerId);
+    const snapshots = keys.map(query => ({ query, quotes: store.readQuotes(scope, query, now) }));
+    const older = new Map(host.owner.tezIndicativeQuotes(row,
+      snapshots.filter(({ quotes }) => quotes === undefined).map(({ query }) => query))
+      .map(({ query, quote }) => [query, [quote]]));
+    return snapshots.flatMap(({ query, quotes }) => {
+      const best = (quotes ?? older.get(query))?.filter(quote => quote.checkIn >= today
+        && !ignored(quote)).sort(compareTezQuotes)[0];
+      return best ? [{ scope, query, quote: best }] : [];
+    });
+  }
+
+  const send = telegramSend(bot.api);
+  async function notifyIndicative(date: string, count: (code: string) => void) {
+    if (!enabled || !filters || !available()) return;
+    let sent = 0;
+    for (const row of host.owner.listProfiles()) {
+      const profile = current(row);
+      if (profile?.showPotentialOffers !== true || profile.notifications.mode.kind === 'off') continue;
+      const plan = tezQueries(profile, date, filters, enabled.familyAccommodations);
+      if (plan.status !== 'planned') continue;
+      for (const { scope, query, quote } of indicativeQuotes(row, plan.queries.filter(isTezIndicative))) {
+        if (!available() || sent >= 4) return;
+        // An earlier send may have yielded to a settings edit or a hide callback.
+        const latest = current(row);
+        const state = host.owner.tezContext();
+        if (!latest || !state || state.store.ignores(state.ownerId)(quote)
+          || quote.checkIn < new Date(clock()).toISOString().slice(0, 10)) continue;
+        const { store, ownerId } = state;
+        const now = clock();
+        const policy = latest.notifications;
+        const schedule = scheduleNotification(policy, { status: 'incomparable' }, now);
+        if (!schedule) continue;
+        const alert = store.prepare(ownerId, scope, query, quote, schedule.availableAt, now, policy.priceDrops?.minimumPercent);
+        if (!alert || deferQuiet(now, [policy]) !== undefined || !store.submit(ownerId, alert, now)) continue;
+        sent++;
+        const result = await sendTelegramOnce(ownerId,
+          { text: tezAlertText(quote), reply_markup: { inline_keyboard: tezAlertKeyboard(alert.token) } },
+          send, AbortSignal.any([signal, AbortSignal.timeout(15_000)]), () => new Date(clock()));
+        count(`tez-alert-${result.status}`);
+        if (!available()) return;
+        if (result.status !== 'receipt' && result.acceptance === 'rejected') {
+          // Unknown acceptance is never retried: Telegram has no send idempotency key.
+          const retryAt = result.status === 'retry' && result.reason === 'rate-limit'
+            ? Math.min(Date.UTC(9999, 11, 31), clock() + Math.max(30_000, result.retryAfterMs ?? 0)) : undefined;
+          const storage = host.owner.tezContext();
+          storage?.store.reject(ownerId, alert, retryAt);
+        }
+      }
+    }
+  }
+
   function familyQuotes(): ReturnType<typeof host.owner.tezFamilyQuotes> {
     if (!enabled || !filters || !available()) return [];
     const today = new Date(clock()).toISOString().slice(0, 10);
@@ -174,15 +240,14 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     if (plan.status !== 'planned') return [`Запрос TEZ не запланирован: ${ineligible[plan.status]}.`];
     const queries = plan.queries.filter(isTezIndicative);
     if (!queries.length) return ['Нет анонимной котировки для параметров этого поиска.'];
-    const quotes = host.owner.tezIndicativeQuotes(row, queries.map(tezQueryScope));
-    const shown = summary ? quotes.sort((a, b) => Number(a.external) - Number(b.external)
-      || Number(a.price.amount) - Number(b.price.amount)).slice(0, 1) : quotes;
+    const quotes = indicativeQuotes(row, queries).map(({ quote }) => quote);
+    const shown = summary ? quotes.sort(compareTezQuotes).slice(0, 1) : quotes.slice(0, 8);
     return [
-      'Ориентир за 2 взрослых, 1 номер. Заезд — не дата вылета. Аэропорты, пересадки, багаж, наличие и соответствие бюджету вашей группы не подтверждены. Это не результат для уведомлений.',
-      ...(shown.length ? shown.map(({ checkIn, nights, price, external, observedAt, url }) =>
-        `Заезд ${checkIn} · ${nights} ноч. · ${price.amount} ${price.currency}`
-        + (external ? ' · не полная цена: регулярный рейс подбирается отдельно' : ' · цена пакета')
-        + ` · ${observedAt.slice(0, 16).replace('T', ' ')} UTC\n${url ?? ''}`) : ['Свежих проверенных котировок пока нет.']),
+      'Ориентир за 2 взрослых, 1 номер. Заезд — не дата вылета. Аэропорты, пересадки, багаж, наличие и соответствие бюджету вашей группы не подтверждены.',
+      ...(shown.length ? shown.map(({ name, checkIn, nights, price, external, observedAt, url }) =>
+        `${name}\nЗаезд ${checkIn} · ${nights} ноч. · ${price.amount} ${price.currency}`
+        + ` · ${tezPriceCaveat(external)} · ${observedAt.slice(0, 16).replace('T', ' ')} UTC\n${url}`)
+        : ['Свежих проверенных котировок пока нет.']),
     ];
   }
 
@@ -303,17 +368,31 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
         if (mapped.moreResults !== false) count(mapped.moreResults === true ? 'more-results' : 'result-limit-unknown');
         for (const issue of mapped.issues) count(issue);
         const value = indicative && current(profiles[0]);
-        const entries = indicative ? mapped.entries.filter(({ result }) => {
-          if (!value || result.status !== 'partial') return false;
-          const { terms } = result.candidates[0];
-          const hard = value.hard;
-          return (!hard.hotelIds || Boolean(terms.propertyId && hard.hotelIds.includes(terms.propertyId)))
-            && (!hard.mealPlanIds || Boolean(terms.mealPlanId && hard.mealPlanIds.includes(terms.mealPlanId)))
-            && (hard.minHotelStars === undefined || (terms.hotelStars ?? 0) >= hard.minHotelStars)
-            && (hard.transferIncluded === undefined || terms.transferIncluded === hard.transferIncluded);
-        }).sort((a, b) => Number(a.message.structuredFacts?.['price.externalFlights'])
-          - Number(b.message.structuredFacts?.['price.externalFlights'])
-          || Number(a.message.structuredFacts?.['price.total']) - Number(b.message.structuredFacts?.['price.total'])).slice(0, 1) : mapped.entries;
+        let entries = mapped.entries;
+        if (indicative) {
+          const state = host.owner.tezContext();
+          if (!value || !state) continue;
+          const eligibleRows = mapped.entries.flatMap(entry => {
+            const { result, message } = entry;
+            if (result.status !== 'partial') return [];
+            const { terms } = result.candidates[0];
+            const hard = value.hard;
+            const matches = (!hard.hotelIds || Boolean(terms.propertyId && hard.hotelIds.includes(terms.propertyId)))
+              && (!hard.mealPlanIds || Boolean(terms.mealPlanId && hard.mealPlanIds.includes(terms.mealPlanId)))
+              && (hard.minHotelStars === undefined || (terms.hotelStars ?? 0) >= hard.minHotelStars)
+              && (hard.transferIncluded === undefined || terms.transferIncluded === hard.transferIncluded);
+            const quote = matches && tezQuote(result.candidates[0], message.structuredFacts ?? {}, message.observedAt);
+            return quote ? [{ entry, quote }] : [];
+          }).sort((a, b) => compareTezQuotes(a.quote, b.quote));
+          const { store, ownerId } = state;
+          const scope = tezFamilyScope(ownerId, profiles[0].profileId, profiles[0].revision);
+          const quotes = new Map<string, typeof eligibleRows[number]['quote']>();
+          for (const { quote } of eligibleRows) if (!quotes.has(quote.tour)) quotes.set(quote.tour, quote);
+          store.saveQuotes(scope, tezQueryScope(query), clock(), [...quotes.values()]);
+          const ignored = store.ignores(ownerId);
+          const best = eligibleRows.find(({ quote }) => !ignored(quote));
+          entries = best ? [best.entry] : [];
+        }
         if (indicative && !entries.length) count('no-eligible-indicative-row');
         for (const { message, result } of entries) {
           try {
@@ -336,6 +415,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
       }
     }
     if (requests.attempts) lastRequests = requests;
+    await notifyIndicative(date, count);
     return { status: available() ? 'ran' : signal.aborted ? 'stopped' : 'unavailable',
       coverage: batch.length ? 'bounded' : 'none', outcomes };
   }

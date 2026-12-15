@@ -224,7 +224,9 @@ test('real grammY profile create, edit, copy and toggle with cross-connection CA
   new TravelStore(v7).close();
   const seed = new Database(v7);
   seed.prepare('INSERT INTO profiles VALUES (?,?,?,?)').run(ownerId, profile.id, 19, JSON.stringify({ kind: 'native', profile }));
-  seed.exec('DROP TABLE owner_requests; DROP TABLE owner_sources; DROP TABLE owner_manual_imports; DROP TABLE runtime_family_pricing; PRAGMA user_version=7');
+  seed.exec(`DROP TABLE owner_requests; DROP TABLE owner_sources; DROP TABLE owner_manual_imports;
+    DROP TABLE runtime_family_pricing; DROP TABLE tez_ignores; DROP TABLE tez_alerts; DROP TABLE tez_search_quotes;
+    PRAGMA user_version=7`);
   seed.close();
   const migrated = new TravelStore(v7);
   assert.equal(migrated.getProfile(ownerId, profile.id)?.revision, 19);

@@ -20,6 +20,8 @@ import type {
 import { familyCandidateDigest, indicativePricingPolicyKey, key, materialOfferKey, stableJson, validateStrongKey } from './identity';
 import { openStorage } from './schema';
 import { priceCaptureKey } from './observationCapture';
+import { tezQuote } from '../sources/tezQuote';
+import { tezAlerts } from './tezAlerts';
 
 const iso = (time: number) => new Date(time).toISOString();
 const timestamp = (value: string) => Date.parse(instant.parse(value));
@@ -101,6 +103,7 @@ type DeliveryMatchRow = { match: string; links: string; owner: string; profile: 
   generation: number; data: string; ready: number };
 
 export class TravelStore {
+  public readonly tez: ReturnType<typeof tezAlerts>;
   private readonly db: Database.Database;
   private readonly clock: () => number;
   private readonly leaseMs: number;
@@ -115,6 +118,7 @@ export class TravelStore {
     this.authorizeBudgetRefresh = options.authorizeBudgetRefresh ?? (() => false);
     this.rubBudgetRate = options.rubBudgetRate;
     this.db = openStorage(path, options.busyTimeoutMs);
+    this.tez = tezAlerts(this.db);
     this.db.function('budget_fx_ready', (payload: string, now: number) =>
       Number(Boolean(this.budgetFxContext(decode<EvaluationWork>(payload), now))));
     this.db.function('family_candidate_digest', { deterministic: true }, (candidate: string) =>
@@ -1876,10 +1880,10 @@ export class TravelStore {
   public listTezIndicativeQuotes(scope: string, queries: readonly string[]) {
     if (!queries.length) return [];
     const now = this.clock();
-    const rows = this.all<{ candidate: string; observed: number; external: number }>(`
+    const rows = this.all<{ candidate: string; observed: number; facts: string; query: string }>(`
       WITH scoped AS (
         SELECT json_extract(r.result,'$.candidates[0]') AS candidate,
-          json_extract(i.message,'$.structuredFacts."price.externalFlights"') AS external,
+          json_extract(i.message,'$.structuredFacts') AS facts,
           json_extract(i.message,'$.structuredFacts."request.queryScope"') AS query,
           (SELECT max(o.observed) FROM raw_observations o WHERE o.revision=i.key) AS observed, i.key
         FROM parse_results r JOIN inbox i ON i.key=r.revision
@@ -1891,14 +1895,11 @@ export class TravelStore {
         SELECT *, row_number() OVER (PARTITION BY query ORDER BY observed DESC,key) AS latest
         FROM scoped WHERE observed > ? AND observed <= ?
       )
-      SELECT candidate, observed, external FROM ranked WHERE latest=1
-      ORDER BY json_extract(candidate,'$.terms.checkInDate') LIMIT 8`,
+      SELECT candidate, observed, facts, query FROM ranked WHERE latest=1`,
     scope, JSON.stringify(queries), iso(now).slice(0, 10), now - 86_400_000, now);
-    return rows.flatMap(({ candidate, observed, external }) => {
-      const { terms: { checkInDate, nights, quote }, sources } = decode<AttributedCandidate['candidate']>(candidate);
-      return checkInDate && quote?.original.kind === 'exact'
-        ? [{ checkIn: checkInDate, nights, price: quote.original.amount, observedAt: iso(observed),
-          external: Boolean(external), url: sources[0].links.at(-1) }] : [];
+    return rows.flatMap(({ candidate, observed, facts, query }) => {
+      const quote = tezQuote(decode<AttributedCandidate['candidate']>(candidate), decode(facts), iso(observed));
+      return quote ? [{ query, quote }] : [];
     });
   }
 

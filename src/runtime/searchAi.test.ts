@@ -60,10 +60,10 @@ test('known geographic mismatch skips paid extraction, unknown and broad searche
   assert.equal(requests,1);
 });
 
-test('structured choice preserves flexible year, travel duration and local child DOB without inventing ages or budget', () => {
-  const input = 'Таиланд в 2027 на две недели из Питера или Москвы. Дата рождения 2018-08-12.';
+test('structured choice preserves explicit alternatives, year, duration and local DOB without inventing ages or budget', () => {
+  const input = 'Таиланд в 2027 на две недели из Питера или Москвы: 2 взрослых с ребёнком или 4 взрослых с ребёнком. Дата рождения 2018-08-12.';
   const choices = searchDraftChoice(input,{
-    destinations:['TH','private unsupported input'],origins:['LED','MOW'],year:2027,minNights:12,maxNights:16,directPreferred:true,
+    destinations:['TH','private unsupported input'],origins:['LED','MOW'],year:2027,minNights:12,maxNights:16,durationEvidence:'две недели',directPreferred:true,
     parties:[{adults:2,children:1,rooms:1},{adults:4,children:1,rooms:2}],
   },new Date('2026-12-15'));
   assert.deepEqual(choices.map(choice => [choice.draft.pendingParty,choice.rooms]),[
@@ -74,7 +74,7 @@ test('structured choice preserves flexible year, travel duration and local child
     assert.deepEqual(draft.value.profile.hard.destinationIds,['TH']);
     assert.deepEqual(draft.value.profile.hard.originIds,['LED','MOW']);
     assert.deepEqual(draft.value.profile.hard.departureDates,{from:'2027-01-01',to:'2027-12-31'});
-    assert.deepEqual(draft.value.profile.hard.nights,{min:12,max:16});
+    assert.deepEqual(draft.value.profile.hard.nights,{min:14,max:14});
     assert.deepEqual(draft.value.profile.travelers,[]);
     assert.equal(draft.value.profile.hard.totalBudget,undefined);
   }
@@ -86,26 +86,50 @@ test('private birth details stay local; successful and failed search calls are b
   const ai = openSearchAi(':memory:',async request => {
     if (++calls === 2) throw new Error('offline transport');
     assert.doesNotMatch(String(request.messages[1].content),/2018|12 августа|birth details removed.*2018/);
-    return reply({destinations:['TH'],origins:[],year:null,minNights:null,maxNights:null,
+    assert.match(String(request.messages[1].content),/2027-02-20/);
+    return reply({destinations:['TH'],origins:[],year:null,minNights:null,maxNights:null,durationEvidence:null,
       directPreferred:false,parties:[{adults:2,children:1,rooms:1}]});
   },{
     begin:() => calls + 1,
     finish:(id,outcome,usage) => events.push({id,outcome,tokens:usage?.total_tokens}),
   });
   t.after(() => ai.close());
-  const [choice] = await ai.draft('Таиланд, дата рождения 2018-08-12. Ребёнок родился 12 августа 2018.');
+  const [choice] = await ai.draft('Таиланд, дата рождения 2018-08-12 вылет 2027-02-20. Ребёнок родился 12 августа 2018.');
   assert.equal(choice.childDob,'2018-08-12');
   assert.deepEqual(choice.draft.value.profile.hard.originIds,['LED']);
+  assert.deepEqual(choice.draft.value.profile.hard.departureDates,{from:'2027-02-20',to:'2027-02-20'});
   assert.deepEqual(await ai.generate(['TH']),[]);
   assert.deepEqual(await ai.generate(['TH']),[]);
   assert.deepEqual(events,[{id:1,outcome:'ok',tokens:40},{id:2,outcome:'failed',tokens:undefined}]);
 });
 
 test('new AI search honors explicit any origin and rejects invented departures', () => {
-  const model = {destinations:['TH'],origins:['MOW'],year:null,minNights:null,maxNights:null,directPreferred:false,
+  const model = {destinations:['TH'],origins:['MOW'],year:null,minNights:null,maxNights:null,durationEvidence:null,directPreferred:false,
     parties:[{adults:2,children:1,rooms:1}]};
   const profile = (text: string) => searchDraftChoice(text,model)[0].draft.value.profile;
   assert.deepEqual(profile('Таиланд').hard.originIds,['LED']);
   assert.deepEqual(profile('Таиланд из Питера/СПб и Москва').hard.originIds,['LED','MOW']);
   assert.equal(profile('Таиланд из любого города').hard.originIds,undefined);
+});
+
+test('named resorts, date windows and room groups stay grounded when the model is broad or wrong', () => {
+  const model = {destinations:['TH'],origins:['MOW'],year:2027,minNights:12,maxNights:16,durationEvidence:'2027',directPreferred:false,
+    parties:[{adults:4,children:1,rooms:1},{adults:2,children:1,rooms:1}]};
+  const now = new Date('2026-12-15');
+  for (const [text, id, from, to] of [
+    ['Хотим на Пхукет в начале весны в 2027, когда еще сезон не закончился, 1 младенец, 4 взрослых или 1 младенец + два взрослых + два взрослых, подешевле','HKT','2027-03-01','2027-03-31'],
+    ['Самуи, апрель 2028, четыре взрослых и младенец или два взрослых с младенцем + два взрослых','USM','2028-04-01','2028-04-30'],
+    ['Краби в конце осени 2027, 4 взрослых и младенец или 2 взрослых + младенец + 2 взрослых','KBV','2027-11-01','2027-11-30'],
+    ['Пхукет с 20 по 25 февраля 2027, 4 взрослых и младенец или 2 взрослых + 2 взрослых с младенцем','HKT','2027-02-20','2027-02-25'],
+  ]) {
+    const choices = searchDraftChoice(text,model,now);
+    assert.equal(choices.length,1,text);
+    const [{ draft, rooms, infants }] = choices;
+    assert.deepEqual(draft.pendingParty,{adults:4,children:1});
+    assert.deepEqual([rooms,infants],[2,1]);
+    assert.deepEqual(draft.value.profile.hard,{originIds:['LED'],destinationIds:[id],departureDates:{from,to},nights:undefined});
+  }
+  const [choice] = searchDraftChoice('Пхукет с 2027-02-20 по 2027-03-01 на 8–10 ночей',model,now);
+  assert.deepEqual(choice.draft.value.profile.hard.departureDates,{from:'2027-02-20',to:'2027-03-01'});
+  assert.deepEqual(choice.draft.value.profile.hard.nights,{min:8,max:10});
 });

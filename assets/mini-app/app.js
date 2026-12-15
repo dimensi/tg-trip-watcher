@@ -128,16 +128,16 @@ function partyEditor(form, caption, previous, choice, trip) {
   };
   if (!people.adults.length && !people.children.length) {
     people.adults = Array.from({ length: Math.max(1, choice?.draft.pendingParty?.adults ?? 2) }, () => ({}));
-    people.children = Array.from({ length: choice?.draft.pendingParty?.children ?? 0 }, () => ({}));
+    people.children = Array.from({ length: choice?.draft.pendingParty?.children ?? 0 }, (_, index) =>
+      ({ infant:index < (choice?.infants ?? 0) }));
   }
   const members = () => [
     ...people.adults.map(row => ({ row, role: 'adult', number: people.adults.indexOf(row) + 1 })),
     ...people.children.map(row => ({ row, role: 'child', number: people.children.indexOf(row) + 1 })),
   ];
-  for (const [index, row] of people.children.entries()) {
+  for (const row of people.children) {
     if (row.source?.age.kind === 'dob') row.birth = row.source.age.dateOfBirth;
     else if (row.source?.age.kind === 'age') row.years = String(row.source.age.years);
-    else if (index === 0 && choice?.childDob) row.birth = choice.childDob;
   }
   const rowOf = id => members().find(({ row }) => (row.source?.id ?? row.id) === id).row;
 
@@ -188,7 +188,8 @@ function partyEditor(form, caption, previous, choice, trip) {
       const birth = el('input',{type:'date',value:person.birth ?? ''});
       years.oninput = () => { person.years = years.value; if (years.value) birth.value = person.birth = ''; };
       birth.oninput = () => { person.birth = birth.value; if (birth.value) years.value = person.years = ''; };
-      return el('details',{class:'person'},el('summary',{},'Ребёнок ' + (index + 1) + ' · возраст'),
+      return el('details',{class:'person',open:person.infant && !person.years && !person.birth},
+        el('summary',{},person.infant ? 'Младенец · укажите возраст или дату рождения' : 'Ребёнок ' + (index + 1) + ' · возраст'),
         el('div',{class:'columns'},el('label',{},'Сколько лет сейчас',years),
           el('label',{},'или дата рождения',birth)));
     }));
@@ -218,6 +219,7 @@ function partyEditor(form, caption, previous, choice, trip) {
       person.id ??= crypto.randomUUID();
       const original = person.source?.age;
       const years = (person.years ?? '').trim(), birth = (person.birth ?? '').trim();
+      if (person.infant && !years && !birth) throw new Error('Укажите возраст или дату рождения младенца.');
       // Untouched inputs keep the saved age exactly, including its as-of date.
       const kept = original && (original.kind === 'dob' ? original.dateOfBirth === birth && !years
         : original.kind === 'age' ? String(original.years) === years && !birth : !years && !birth);
@@ -291,8 +293,8 @@ function editSearch(settings, choice) {
   destination.oninput = updateRoute;
   drawOrigins();
   const dates = panel(form,'Даты вылета');
-  const from = control(dates.body,'Не раньше','from',hard.departureDates?.from,{type:'date'});
-  const to = control(dates.body,'Не позже','to',hard.departureDates?.to,{type:'date'});
+  const from = control(dates.body,'Вылет с','from',hard.departureDates?.from,{type:'date'});
+  const to = control(dates.body,'Вылет по','to',hard.departureDates?.to,{type:'date'});
   const nights = panel(form,'Ночи');
   const min = control(nights.body,'Минимум ночей','minNights',hard.nights?.min,{type:'number',min:1,max:90});
   const max = control(nights.body,'Максимум ночей','maxNights',hard.nights?.max,{type:'number',min:1,max:90});
@@ -334,6 +336,7 @@ function editSearch(settings, choice) {
     const mode = value('delivery');
     submit.disabled = true;
     try {
+      if (from.value && to.value && from.value > to.value) throw new Error('Начало периода вылета позже конца.');
       const originIds = [...new Set([...selected,...placeIds(otherCity.value)])];
       const destinationIds = destination.value === (hard.destinationIds?.map(placeName).join(', ') ?? '')
         ? hard.destinationIds : placeIds(destination.value);

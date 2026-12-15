@@ -102,15 +102,15 @@ function range(value: string): [string | undefined, string | undefined] {
 
 const today = (timeZone = 'UTC') =>
   new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-const calendarDay = (value: string) => resolveStage1Date(value, today())?.value;
-const monthStarts = ['январ', 'феврал', 'март', 'апрел', 'ма[йя]', 'июн', 'июл', 'август', 'сентябр', 'октябр', 'ноябр', 'декабр'];
+export const monthStarts = ['январ', 'феврал', 'март', 'апрел', 'ма[йяе]', 'июн', 'июл', 'август', 'сентябр', 'октябр', 'ноябр', 'декабр'];
 const unreadableDates = 'Не удалось понять даты. Напишите день или период: «15 марта 2027», «с 10 по 22 марта 2027» или «апрель 2027».';
 const passedDates = 'Эта дата уже прошла. Укажите будущую дату: например, «15 марта 2027».';
 const lowerBound = /^(?:с|от|после|не раньше)\s+/u;
 const upperBound = /^(?:до|не позже)\s+/u;
 
 /** One departure day or an inclusive window in everyday notation. */
-function dates(value: string): Criteria['departureDates'] {
+export function dates(value: string, reference = today()): Criteria['departureDates'] {
+  const calendarDay = (value: string) => resolveStage1Date(value, reference)?.value;
   const text = value.trim().toLowerCase().replaceAll('ё', 'е')
     .replace(/\s+[—–]\s*|\s*[-]\s+/g, '..').replace(/[—–]/g, '..')
     .replace(/\s+по\s+/g, '..').replace(/\s+/g, ' ').replace(/\s*\.\.\s*/g, '..');
@@ -119,10 +119,10 @@ function dates(value: string): Criteria['departureDates'] {
     const month = whole[2] === undefined ? 1 : monthStarts.findIndex((start) => new RegExp('^' + start).test(whole[1])) + 1;
     const year = Number(whole[2] ?? whole[1]);
     if (!month) throw new FieldError(unreadableDates);
-    if (year < Number(today().slice(0, 4))) throw new FieldError(passedDates);
+    if (year < Number(reference.slice(0, 4))) throw new FieldError(passedDates);
     return {
       from: new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10),
-      to: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10),
+      to: new Date(Date.UTC(year, whole[2] === undefined ? 12 : month, 0)).toISOString().slice(0, 10),
     };
   }
   const parts = text.split('..');
@@ -137,20 +137,27 @@ function dates(value: string): Criteria['departureDates'] {
     }
     const from = calendarDay(left.replace(lowerBound, ''));
     if (!from) throw new FieldError(unreadableDates);
-    if (from < today() && !lowerBound.test(left)) throw new FieldError(passedDates);
+    if (from < reference && !lowerBound.test(left)) throw new FieldError(passedDates);
     return lowerBound.test(left) ? { from } : { from, to: from };
   }
   // «10–22 марта 2027»: the first day shares the month and year named by the second.
-  const shared = /^\d{1,2}$/u.test(left) && /^\d{1,2}\s+[а-я]/u.test(right);
-  const fromText = (shared ? left + ' ' + right.replace(/^\d{1,2}\s+/u, '') : left).replace(lowerBound, '');
+  const start = left.replace(lowerBound, '');
+  const shared = /^\d{1,2}$/u.test(start) && /^\d{1,2}\s+[а-я]/u.test(right);
+  const fromText = shared ? start + ' ' + right.replace(/^\d{1,2}\s+/u, '') : start;
   const toText = right.replace(upperBound, '');
   const from = fromText ? calendarDay(fromText) : undefined;
   const to = toText ? calendarDay(toText) : undefined;
   if (!from && !to || fromText && !from || toText && !to) throw new FieldError(unreadableDates);
   if (from && to && from > to) throw new FieldError('Начало периода позже конца. Напишите: «с 10 по 22 марта 2027».');
-  if (to && to < today()) throw new FieldError(passedDates);
+  if (to && to < reference) throw new FieldError(passedDates);
 
   return { from, to };
+}
+
+export function departureDay(value: string, existing?: string): string {
+  const day = resolveStage1Date(value.trim(), today(), existing ? existing.slice(0, 4) + '-01-01' : undefined)?.value;
+  if (!day) throw new FieldError('Укажите один день вылета, например «20 февраля».');
+  return day;
 }
 
 const numberWords: Readonly<Record<string, number>> = {
@@ -203,7 +210,7 @@ export const plural = (count: number, forms: readonly [string, string, string]) 
     ? forms[1] : forms[2];
 const years = (count: number) => count === 0 ? 'до года' : count + ' ' + plural(count, ['год', 'года', 'лет']);
 const dayMonth = (iso: string) => iso.slice(8, 10) + '.' + iso.slice(5, 7) + '.' + iso.slice(0, 4);
-const dateWindow = ({ from, to }: NonNullable<Criteria['departureDates']>) => from && to
+export const dateWindow = ({ from, to }: NonNullable<Criteria['departureDates']>) => from && to
   ? from === to ? dayMonth(from) : 'с ' + dayMonth(from) + ' по ' + dayMonth(to)
   : from ? 'от ' + dayMonth(from) : 'до ' + dayMonth(to!);
 const nightWindow = ({ min, max }: NonNullable<Criteria['nights']>) => min === max ? String(min)
@@ -281,6 +288,7 @@ export interface ProfileDraft {
   readonly expectedRevision: string | null;
   /** Traveler counts recognized from a description while their ages are still unknown. */
   readonly pendingParty?: { readonly adults: number; readonly children: number };
+  readonly infants?: number;
 }
 
 export function newProfile(): ProfileDraft {
@@ -371,7 +379,7 @@ export function withParty(draft: ProfileDraft, adults: readonly TravelerInput[],
       || !result.success && result.error.issues.some(({ path }) => path[0] === 'travelers')) {
     throw new FieldError('Не удалось принять состав: не больше 20 путешественников.');
   }
-  return { value: { ...draft.value, profile }, expectedRevision: draft.expectedRevision };
+  return { ...draft, value: { ...draft.value, profile }, pendingParty: undefined };
 }
 
 export const flightOnly = (profile: SearchProfile) => profile.hard.tripTypes?.length === 1 && profile.hard.tripTypes[0] === 'flight';
@@ -469,8 +477,13 @@ export function validateProfile(draft: ProfileDraft): ProfileSettings | null {
   const { name, profile } = draft.value;
   const parsed = SearchProfileSchema.safeParse(profile);
   if (!name.trim() || name.length > 80 || /[\p{Cc}\p{Cf}]/u.test(name)
-      || draft.pendingParty || !parsed.success) return null;
+      || draft.pendingParty || needsInfantAge(draft) || !parsed.success) return null;
   return { ...draft.value, profile: parsed.data };
+}
+
+export function needsInfantAge(draft: ProfileDraft): boolean {
+  return draft.value.profile.travelers.filter(person => person.role === 'child')
+    .slice(0, draft.infants ?? 0).some(person => person.age.kind === 'unknown');
 }
 
 export const ageText = (age: Age): string => age.kind === 'dob' ? 'р. ' + dayMonth(age.dateOfBirth)

@@ -145,7 +145,10 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
     busy = true;
     lastAi = clock();
     try {
-      if (action.kind === 'draft') return json(res,200,{choices:await searchAi.draft(action.text)});
+      if (action.kind === 'draft') {
+        const choices = await searchAi.draft(action.text);
+        return json(res,200,{choices:choices.map(({ draft, rooms, infants }) => ({ draft, rooms, infants }))});
+      }
       const words = await searchAi.generate(destinations,true);
       return json(res,200,{words});
     } finally { busy = false; }

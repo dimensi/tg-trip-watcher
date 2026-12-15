@@ -48,8 +48,8 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   const sqlite = createSQLiteBotPorts(storage,authorization,local);
   const searchAi = openSearchAi(':memory:',async () => ({
     choices:[{finish_reason:'stop',message:{content:JSON.stringify({
-      destinations:['TH'],origins:['MOW'],year:null,minNights:12,maxNights:16,directPreferred:true,
-      parties:[{adults:2,children:1,rooms:1}],
+      destinations:['TH'],origins:['MOW'],year:2027,minNights:12,maxNights:16,durationEvidence:'2027',directPreferred:false,
+      parties:[{adults:4,children:1,rooms:1},{adults:2,children:1,rooms:1}],
     })}}],
   }) as ChatCompletion);
   const ports: BotUxPorts = {
@@ -113,23 +113,38 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   configured=owner+1;
   assert.equal((await send('/api/home',sign(owner))).status,401);
   configured=owner;
-  const draft = {kind:'draft',text:'Таиланд для двоих с ребёнком'};
+  const draft = {kind:'draft',text:'Хотим на Пхукет в начале весны в 2027, когда еще сезон не закончился, 1 младенец, 4 взрослых или 1 младенец + два взрослых + два взрослых, подешевле. Дата рождения 2026-10-01.'};
   assert.equal((await send('/api/action',sign(owner+1),draft)).status,401);
   const drafted = await send('/api/action',sign(owner),draft);
   assert.equal(drafted.status,200);
-  assert.deepEqual(JSON.parse(drafted.body).choices[0].draft.pendingParty,{adults:2,children:1});
-  assert.deepEqual(JSON.parse(drafted.body).choices[0].draft.value.profile.hard.originIds,['LED']);
+  assert.doesNotMatch(drafted.body,/2026-10-01/);
+  const [choice, extra] = JSON.parse(drafted.body).choices;
+  assert.equal(extra,undefined);
+  assert.deepEqual(choice.draft.pendingParty,{adults:4,children:1});
+  assert.deepEqual([choice.rooms,choice.infants],[2,1]);
+  assert.deepEqual(choice.draft.value.profile.hard,{originIds:['LED'],destinationIds:['HKT'],
+    departureDates:{from:'2027-03-01',to:'2027-03-31'}});
 
   const update = {kind:'save-profile',requestId:randomUUID(),expectedRevision:mixed.profiles[0].revision,
     value:{name:'Семья',enabled:true,instantExceptionalDeals:false,profile:{...profile,
-      travelers:[...profile.travelers,{id:'second-adult',role:'adult',age:{kind:'unknown'}},
-        {id:'child',role:'child',age:{kind:'age',years:7,asOf:'2026-12-15'}}],
-      rooms:[{id:'1',travelerIds:['adult','second-adult','child']}],
+      hard:{...choice.draft.value.profile.hard,departureDates:{from:'2027-02-20',to:'2027-03-31'}},
+      travelers:[...profile.travelers,...['second','third','fourth'].map(id => ({id,role:'adult',age:{kind:'unknown'}})),
+        {id:'child',role:'child',age:{kind:'dob',dateOfBirth:'2026-10-01'}}],
+      rooms:[{id:'1',travelerIds:['adult','second','child']},{id:'2',travelerIds:['third','fourth']}],
     }}};
   assert.equal((await send('/api/action',sign(owner),update)).status,200);
   const edited = JSON.parse((await send('/api/home',sign(owner))).body).profiles[0];
   assert.deepEqual(edited.profile.travelers,update.value.profile.travelers);
   assert.deepEqual(edited.profile.rooms,update.value.profile.rooms);
+  assert.deepEqual(edited.profile.hard,update.value.profile.hard);
+  update.expectedRevision = edited.revision;
+  update.requestId = randomUUID();
+  update.value.profile.hard.departureDates.to = '2027-02-19';
+  assert.notEqual((await send('/api/action',sign(owner),update)).status,200);
+  update.value.profile.hard.departureDates.to = '2027-03-15';
+  assert.equal((await send('/api/action',sign(owner),update)).status,200);
+  const reopened = JSON.parse((await send('/api/home',sign(owner))).body).profiles[0];
+  assert.deepEqual(reopened.profile.hard.departureDates,{from:'2027-02-20',to:'2027-03-15'});
 
   const change = {kind:'offer-disposition',disposition:'favorite',id:'sample',requestId:randomUUID()};
   assert.equal((await send('/api/action',sign(owner),change,'https://elsewhere.invalid')).status,403);

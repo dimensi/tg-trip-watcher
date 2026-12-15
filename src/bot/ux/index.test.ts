@@ -339,6 +339,7 @@ test('guided profile validates ages, rooms and both tiers, then creates, edits, 
   ];
   for (const [label, value] of hardFields) {
     await bot.click(label);
+    if (label === 'Даты вылета') await bot.click('Весь период');
     await bot.answer(value);
   }
   await bot.click('К черновику');
@@ -957,7 +958,7 @@ test('my searches accepts plain AI text from the owner and confirms both suggest
   const ai = openSearchAi(':memory:',async () => {
     calls++;
     return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({
-      destinations:['TH'],origins:['LED'],year:null,minNights:12,maxNights:16,directPreferred:true,
+      destinations:['TH'],origins:['LED'],year:null,minNights:12,maxNights:16,durationEvidence:'Две недели',directPreferred:true,
       parties:[{adults:2,children:1,rooms:1},{adults:4,children:1,rooms:2}],
     })}}]} as ChatCompletion;
   });
@@ -971,7 +972,7 @@ test('my searches accepts plain AI text from the owner and confirms both suggest
   assert.equal(bot.latest().payload.reply_markup?.force_reply,undefined);
   await bot.message('Таиланд', {from:stranger});
   assert.equal(calls,0);
-  await bot.message('Две недели в Таиланде из СПб и Москва, на двоих с ребёнком. Дата рождения 2018-08-12.');
+  await bot.message('Две недели в Таиланде из СПб и Москва, 2 взрослых с ребёнком или 4 взрослых с ребёнком. Дата рождения 2018-08-12.');
   assert.equal(calls,1);
   await bot.click('4 взрослых, 1 ребёнок · 2 номера');
   assert.match(bot.latest().payload.text,/Санкт-Петербург, Москва → Таиланд/u);
@@ -992,12 +993,63 @@ test('my searches accepts plain AI text from the owner and confirms both suggest
   await bot.click('К поискам');
   await bot.click('Создать поиск');
   await bot.click('Описать своими словами');
-  await bot.message('Таиланд для двоих с ребёнком');
-  await bot.click('2 взрослых, 1 ребёнок · 1 номер');
+  await bot.message('Таиланд для двух взрослых с ребёнком');
   await bot.click('Начать поиск');
   const second = bot.mutations[1].value;
   assert.equal(second.kind, 'save-profile');
   assert.deepEqual(second.value.profile.rooms.map(room => room.travelerIds.length), [3]);
   assert.deepEqual(second.value.profile.hard.originIds, ['LED']);
   assert.equal(second.value.profile.travelers.find(person => person.role === 'child')?.age.kind, 'unknown');
+});
+
+test('AI Phuket draft preserves the family and edits only the selected departure bound before saving', async t => {
+  const ai = openSearchAi(':memory:',async () => ({
+    choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+      destinations:['TH'],origins:['MOW'],year:2027,minNights:12,maxNights:16,durationEvidence:'2027',directPreferred:false,
+      parties:[{adults:4,children:1,rooms:1},{adults:2,children:1,rooms:1}],
+    })}}],
+  }) as ChatCompletion);
+  t.after(() => ai.close());
+  const bot = setup(undefined,{monitoring:()=>true,costs:()=>'',searchAi:ai});
+  await bot.message('/reisen');
+  await bot.click('Мои поиски');
+  await bot.click('Создать поиск');
+  await bot.click('Описать своими словами');
+  await bot.message('Хотим на Пхукет в начале весны в 2027, когда еще сезон не закончился, 1 младенец, 4 взрослых или 1 младенец + два взрослых + два взрослых, подешевле');
+  assert.match(bot.latest().payload.text,/Санкт-Петербург → Пхукет/u);
+  assert.match(bot.latest().payload.text,/01\.03\.2027 по 31\.03\.2027 · Ночи: любые/u);
+  assert.match(bot.latest().payload.text,/возраст или дату рождения младенца/u);
+  await bot.click('Начать поиск');
+  assert.equal(bot.mutations.length,0);
+  await bot.click('Кто едет');
+  await bot.click('Ребёнок 1: указать возраст');
+  await bot.click('Дата рождения ребёнка 1');
+  await bot.answer('2026-10-01');
+  await bot.click('Дальше ⌄');
+  await bot.click('Даты вылета');
+  await bot.click('Весь период');
+  await bot.answer('2027');
+  await bot.click('Даты вылета');
+  assert.match(bot.latest().payload.text,/01\.01\.2027 по 31\.12\.2027/u);
+  await bot.click('Вылет с');
+  await bot.answer('20 февраля');
+  assert.match(bot.latest().payload.text,/20\.02\.2027 по 31\.12\.2027/u);
+  await bot.click('Даты вылета');
+  await bot.click('Вылет по');
+  await bot.answer('15 февраля');
+  assert.match(bot.latest().payload.text,/Прежние даты не изменены/u);
+  assert.match(bot.latest().payload.text,/20\.02\.2027 по 31\.12\.2027/u);
+  await bot.answer('15 марта');
+  assert.match(bot.latest().payload.text,/20\.02\.2027 по 15\.03\.2027/u);
+  await bot.click('Даты вылета');
+  await bot.click('Точная дата');
+  await bot.answer('1 марта');
+  assert.match(bot.latest().payload.text,/Даты вылета: 01\.03\.2027 ·/u);
+  await bot.click('Начать поиск');
+  const [saved] = bot.profiles.values();
+  assert.deepEqual(saved.profile.hard,{originIds:['LED'],destinationIds:['HKT'],
+    departureDates:{from:'2027-03-01',to:'2027-03-01'},nights:undefined});
+  assert.deepEqual(saved.profile.rooms.map(room => room.travelerIds.length),[3,2]);
+  assert.equal(saved.profile.travelers.filter(person => person.role === 'adult').length,4);
+  assert.deepEqual(saved.profile.travelers.find(person => person.role === 'child')?.age,{kind:'dob',dateOfBirth:'2026-10-01'});
 });

@@ -10,9 +10,9 @@ import type {
 } from './ports';
 import type { SearchProfile } from '../../domain';
 import {
-  ageText, ageToday, arrangeRooms, birthDate, criteriaFields, criterionField, describeProfile, editProfile, fieldHint,
+  ageText, ageToday, arrangeRooms, birthDate, criteriaFields, criterionField, dates, dateWindow, departureDay, describeProfile, editProfile, fieldHint,
   FieldError, fillRooms, flightOnly, moveTraveler, needsRooms, newProfile, partyInputs, placeName, places, plural, profileFields, roomsText, withOrigins,
-  setProfileField, setRooms, travelerLabel, validateProfile, withParty,
+  needsInfantAge, setProfileField, setRooms, travelerLabel, validateProfile, withParty,
   type DraftField, type PartyInputs, type ProfileDraft, type ProfileField, type TravelerInput,
 } from './profile';
 
@@ -341,11 +341,11 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     ...(children ? [children + ' ' + plural(children, ['ребёнок', 'ребёнка', 'детей'])] : []),
   ].join(', ');
 
-  function described(ctx: C, actor: BotUxActor, { draft, rooms, childDob }: SearchDraftChoice): Promise<void> {
+  function described(ctx: C, actor: BotUxActor, { draft, rooms, childDob, infants }: SearchDraftChoice): Promise<void> {
     const inputs = partyInputs(draft);
     const age = childDob && birthDate(draft.value.profile, childDob);
     const party = age ? { ...inputs, children: inputs.children.map((child, index) => index ? child : { ...child, age }) } : inputs;
-    return editor(ctx, actor, autoParty(draft, party, rooms));
+    return editor(ctx, actor, autoParty({ ...draft, infants }, party, rooms));
   }
 
   function autoParty(draft: ProfileDraft, { adults, children }: PartyInputs, proposed?: number): ProfileDraft {
@@ -412,6 +412,48 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
         + '«-» — даты пока не важны.',
       next: wizardNights,
     });
+  }
+
+  function departureEditor(ctx: C, actor: BotUxActor, draft: ProfileDraft, tier: 'hard' | 'preferred', done: Step<C>): Promise<void> {
+    const profile = draft.value.profile;
+    const current = profile[tier].departureDates;
+    const summary = 'Даты вылета: ' + (current ? dateWindow(current) : 'любые');
+    const finish = (c: C, a: BotUxActor, window: typeof current) => done(c, a, {
+      ...draft, value: { ...draft.value, profile: { ...profile, [tier]: { ...profile[tier], departureDates: window } } },
+    });
+    const back: Action<C> = (c, a) => departureEditor(c, a, draft, tier, done);
+    const ask = (mode: 'from' | 'to' | 'exact' | 'range', question: string): Action<C> => {
+      const entry = (c: C, a: BotUxActor, notice?: string): Promise<void> => prompt(c, a,
+        summary + '\n' + question + (notice ? '\n' + notice : ''),
+        async (x, y, text) => {
+          let window;
+          try {
+            if (mode === 'range') {
+              window = dates(text);
+              if (window?.from && window.from === window.to) throw new FieldError('Для одного дня выберите «Точная дата».');
+            } else {
+              const anchor = mode === 'to' ? current?.to ?? current?.from : current?.from ?? current?.to;
+              const day = departureDay(text, anchor);
+              window = mode === 'exact' ? { from: day, to: day } : { ...current, [mode]: day };
+            }
+          } catch (error) {
+            if (!(error instanceof FieldError)) throw error;
+            return entry(x, y, error.message);
+          }
+          if (window?.from && window.to && window.from > window.to) {
+            return entry(x, y, 'Начало периода позже конца. Прежние даты не изменены.');
+          }
+          return finish(x, y, window);
+        }, back);
+      return entry;
+    };
+    return screen(ctx, actor, summary + '\nОбе границы относятся только к вылету, не к обратному рейсу.', [
+      [['Вылет с', ask('from', 'Укажите первый допустимый день вылета, например «20 февраля».')],
+        ['Вылет по', ask('to', 'Укажите последний допустимый день вылета, например «20 февраля».')]],
+      [['Точная дата', ask('exact', 'Укажите единственный день вылета, например «20 февраля».')],
+        ['Весь период', ask('range', 'Введите весь период вылета, например «с 10 по 22 марта 2027» или «апрель 2027».')]],
+      [['Очистить', (c, a) => finish(c, a, undefined)], ['Отмена', (c, a) => done(c, a, draft)]],
+    ]);
   }
 
   function wizardNights(ctx: C, actor: BotUxActor, draft: ProfileDraft): Promise<void> {
@@ -612,13 +654,15 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     };
     const flow: PartyFlow = { done: editor, back: editor };
     const value = validateProfile(draft);
+    const infantNotice = needsInfantAge(draft) ? 'Укажите возраст или дату рождения младенца в разделе «Кто едет».' : undefined;
     const save = value
       ? applyMutation({ kind: 'save-profile', value, expectedRevision: draft.expectedRevision }, 'Поиск сохранён.')
-      : (c: C, a: BotUxActor) => editor(c, a, draft, 'Проверьте название, даты и состав путешественников.');
-    await screen(ctx, actor, shortened(describeProfile(draft), 7000) + (notice ? '\n\n' + notice : ''), [
+      : (c: C, a: BotUxActor) => editor(c, a, draft, infantNotice ?? 'Проверьте название, даты и состав путешественников.');
+    const notes = [...new Set([infantNotice, notice].filter(Boolean))];
+    await screen(ctx, actor, shortened(describeProfile(draft), 7000) + (notes.length ? '\n\n' + notes.join('\n') : ''), [
       [[draft.expectedRevision === null && draft.value.enabled ? 'Начать поиск' : 'Сохранить поиск', save]],
       [['Откуда', (c, a) => originChooser(c, a, draft, editor, editor)], field('destinationIds')],
-      [field('departureDates'), field('nights')],
+      [['Даты вылета', (c, a) => departureEditor(c, a, draft, 'hard', editor)], field('nights')],
       [['Кто едет', (c, a) => travelers(c, a, draft, flow)], field('totalBudget')],
       ...(draft.value.profile.travelers.length ? [[['Изменить расселение', (c, a) => rooms(c, a, draft, flow)] as Button<C>]] : []),
       [['Дополнительно', (c, a) => additional(c, a, draft)], ['Отменить изменения', profilesButton[1]]],
@@ -647,8 +691,10 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
   async function criteria(ctx: C, actor: BotUxActor, draft: ProfileDraft, tier: 'hard' | 'preferred'): Promise<void> {
     const rows: Button<C>[][] = [];
     for (let index = 0; index < criteriaFields.length; index += 2) {
-      rows.push(criteriaFields.slice(index, index + 2).map(({ label }, offset) => [
-        label, (c, a) => editField(c, a, draft, { tier, index: index + offset }),
+      rows.push(criteriaFields.slice(index, index + 2).map(({ label, key }, offset) => [
+        label, (c, a) => key === 'departureDates'
+          ? departureEditor(c, a, draft, tier, (x, y, updated) => criteria(x, y, updated, tier))
+          : editField(c, a, draft, { tier, index: index + offset }),
       ]));
     }
     await screen(ctx, actor, tier === 'hard' ? 'Обязательные условия' : 'Предпочтения', [

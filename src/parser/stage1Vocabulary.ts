@@ -77,8 +77,8 @@ export function stage1CityWithinCountry(city: string, country: string): boolean 
   return cityCountries[city] === country;
 }
 
-export function stage1GeoAliases(ids: readonly string[]): string[] {
-  const selected = (id: string) => ids.includes(id) || ids.includes(cityCountries[id]);
+export function stage1GeoAliases(ids: readonly string[], includeCountryCities = true): string[] {
+  const selected = (id: string) => ids.includes(id) || (includeCountryCities && ids.includes(cityCountries[id]));
   return [...Object.entries({ ...countries, ...cities }).flatMap(([id, names]) => selected(id) ? names.split('|') : []),
     ...Object.entries(airports).flatMap(([airport, city]) => selected(city) ? [airport] : [])];
 }

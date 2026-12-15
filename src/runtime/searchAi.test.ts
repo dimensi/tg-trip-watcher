@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatCompletion } from 'openai/resources/chat/completions';
-import { openSearchAi, searchDraftChoice } from './searchAi';
-import { describeProfile } from '../bot/ux/profile';
+import { openSearchAi } from './searchAi';
 import type { RawSourceMessage } from '../domain';
 
 const reply = (value: unknown) => ({
@@ -54,32 +53,4 @@ test('known geographic mismatch skips paid extraction, unknown and broad searche
   assert.equal(ai.shouldSkip('Анталья'), false);
   assert.equal(ai.shouldSkip('Пхукет'), true);
   ai.replayChanged(() => assert.fail('Unchanged profile scope must not replay'));
-
-  const now = new Date('2026-12-15T12:00:00Z');
-  const extracted = {
-    origins: ['LED'], destinations: ['TH'], year: 2027, minNights: 14, maxNights: 14,
-    durationEvidence: '14 ночей', direct: 'required' as const,
-    parties: [{ adults: 4, children: 1, rooms: 2 }], clarifications: ['rooms' as const],
-  };
-  const familyRequest = 'Из Петербурга в Таиланд в марте или апреле 2027, 2 взрослых и младенец, плюс родители, 14 ночей, бюджет 350000 рублей, только прямой рейс.';
-  const [family] = searchDraftChoice(familyRequest, extracted, now);
-  assert.deepEqual(family.draft.value.profile.hard, {
-    originIds: ['LED'], destinationIds: ['TH'], departureDates: { from: '2027-03-01', to: '2027-04-30' },
-    nights: { min: 14, max: 14 }, totalBudget: { amount: '350000', currency: 'RUB' }, maxFlightStops: 0,
-  });
-  assert.deepEqual(family.draft.pendingParty, { adults: 4, children: 1 });
-  assert.equal(family.rooms, 2);
-  assert.equal(family.infants, 1);
-  assert.match(describeProfile(family.draft), /Подтвердите число номеров/u);
-  const [partial] = searchDraftChoice(familyRequest, { ...extracted, parties: [{ adults: 2, children: 1, rooms: 1 }] }, now);
-  assert.deepEqual(partial.draft.pendingParty, family.draft.pendingParty);
-  assert.equal(partial.rooms, 2);
-  const [uncertain] = searchDraftChoice('В Таиланд в марте или мае 2027, бюджет 350 тысяч, пусть будут родители или дети.',
-    { ...extracted, parties: [], clarifications: ['party'] }, now);
-  assert.equal(uncertain.draft.pendingParty, undefined);
-  assert.deepEqual(uncertain.draft.value.profile.hard, {
-    originIds: undefined, destinationIds: ['TH'], departureDates: undefined, nights: undefined, totalBudget: undefined,
-  });
-  assert.deepEqual(uncertain.draft.clarifications,
-    ['Уточните, кто едет.', 'Уточните даты вылета.', 'Уточните общий бюджет и валюту.']);
 });

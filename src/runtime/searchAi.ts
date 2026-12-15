@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { ChatCompletion, ChatCompletionCreateParamsNonStreaming } from 'openai/resources/chat/completions';
 import { normalizeStage1Geo, stage1GeoAliases, stage1ForeignDestinations, stage1CityWithinCountry } from '../parser/stage1Vocabulary';
 import { stage1DateToken } from '../parser/stage1Dates';
-import { anyOrigin, dates, describedOrigins, FieldError, monthStarts, newProfile, originTimeZone, searchName, type ProfileDraft } from '../bot/ux/profile';
+import { anyOrigin, dates, defaultOrigin, describedOrigins, FieldError, monthStarts, newProfile, originTimeZone, searchName, type ProfileDraft } from '../bot/ux/profile';
 import type { RawSourceMessage, SearchProfile } from '../domain';
 import type { OpenAiCosts } from '../reports/openAiCosts';
 
@@ -93,6 +93,29 @@ function departureDates(text: string, now: Date): SearchProfile['hard']['departu
 }
 
 const child = new RegExp(`(?<![\\p{L}\\d])(?:(${countToken})\\s+)?(младен\\p{L}*|груднич\\p{L}*|ребен\\p{L}*|дет\\p{L}*)`, 'gu');
+const adultGroup = new RegExp(`(?<![\\p{L}\\d])(${countToken})\\s+взросл\\p{L}*`, 'gu');
+const anyDestination = /(?<!\p{L})(?:люб(?:ое\s+направление|ая\s+страна|ой\s+(?:город|курорт))|куда\s+(?:угодно|не\s*важно)|направление\s+не\s*важно)(?!\p{L})/u;
+
+function equivalentPartyLayouts(text: string) {
+  const alternatives = text.split(/(?<!\p{L})(?:или|либо)(?!\p{L})/u).flatMap(part => {
+    const adults = [...part.matchAll(adultGroup)];
+    if (!adults.length) return [];
+    const split = adults.length > 1 && adults.slice(1).every((match, index) => {
+      const previous = adults[index];
+      return /^\s*(?:\+|плюс)\s*$/u.test(part.slice(previous.index + previous[0].length, match.index));
+    });
+    if (adults.length > 1 && !split) return [];
+    return [{
+      adults: adults.reduce((sum, match) => sum + count(match[1]), 0),
+      children: [...part.matchAll(child)].reduce((sum, match) => sum + (match[1] ? count(match[1]) : 1), 0),
+      groups: split ? adults.map(match => count(match[1])) : [],
+    }];
+  });
+  const layout = alternatives.find(option => option.groups.length);
+  if (!layout || alternatives.length < 2 || alternatives.some(option =>
+    option.adults !== layout.adults || option.children !== layout.children)) return;
+  return layout;
+}
 const clarification = {
   party: 'Уточните, кто едет.', rooms: 'Подтвердите число номеров и расселение.',
   dates: 'Уточните даты вылета.', duration: 'Уточните число ночей.',
@@ -110,11 +133,15 @@ export function searchDraftChoice(input: string, result: z.infer<typeof draftSha
   const explicit = describedOrigins(input);
   const grounded = codes(result.origins.filter(label => matchesKeywords(input, cleanKeywords([label, ...stage1GeoAliases(codes([label]))]))));
   const originIds = explicit.length ? explicit : grounded;
-  const origins = anyOrigin(input) || !originIds.length ? undefined : originIds;
+  const origins = anyOrigin(input) ? undefined : originIds.length ? originIds : [defaultOrigin];
   const text = redactBirth(input).toLowerCase().replaceAll('ё', 'е');
   const named = (id: string) => matchesKeywords(text, cleanKeywords([id, ...stage1GeoAliases([id], false)]));
   const modeled = codes(result.destinations).filter(named);
-  const destinationIds = modeled.filter(id => !modeled.some(city => stage1CityWithinCountry(city, id)));
+  const anywhere = anyDestination.test(text);
+  const namedPlaces = stage1ForeignDestinations.filter(id => !originIds.includes(id) && named(id)
+    && (!modeled.length || modeled.some(country => stage1CityWithinCountry(id, country))));
+  const places = [...new Set([...modeled, ...namedPlaces])];
+  const destinationIds = anywhere ? [] : places.filter(id => !places.some(city => stage1CityWithinCountry(city, id)));
   const evidence = result.durationEvidence?.trim().toLowerCase().replaceAll('ё', 'е');
   const durations = [...text.matchAll(durationPattern)];
   const duration = durations.length === 1 ? durations[0] : durations.find(match => match[0] === evidence);
@@ -129,7 +156,7 @@ export function searchDraftChoice(input: string, result: z.infer<typeof draftSha
   const childDob = /(?:дата рождения|родил(?:ся|ась))\s*:?\s*(\d{4}-\d{2}-\d{2})/iu.exec(input)?.[1];
   const departure = departureDates(text, now);
   const issues = new Set(result.clarifications);
-  if (!destinationIds.length) issues.add('route');
+  if (!destinationIds.length && !anywhere) issues.add('route');
   if (!departure && ([...text.matchAll(month)].length || singleDay.test(text))) issues.add('dates');
   if (!nights && durations.length) issues.add('duration');
   const budgets = [...text.matchAll(budgetPattern)];
@@ -146,16 +173,22 @@ export function searchDraftChoice(input: string, result: z.infer<typeof draftSha
     .reduce((sum, match) => sum + (match[1] ? count(match[1]) : 1), 0);
   const parentGroup = /(?<!\p{L})плюс\s+родители(?=\s*[,.;!?]|\s*$)/u.test(text)
     && /(?<![\p{L}\d])(?:2|два|двое)\s+взрослых\s+и\s+(?:один\s+)?младенец\s*,?\s*плюс\s+родители/u.test(text);
+  const layout = equivalentPartyLayouts(text);
+  const hasRoomCount = /(?<!\p{L})номер(?:а|ов)?(?!\p{L})/u.test(text);
   const parties = result.parties.filter(party => party.adults >= 1 && party.adults <= 12 && party.children >= 0
     && party.children <= 8 && (party.rooms === null || party.rooms >= 1 && party.rooms <= party.adults)).slice(0, 3)
     .map(party => parentGroup && party.children === 1 && (party.adults === 2 || party.adults === 4 && party.rooms === null)
       ? { adults: 4, children: 1, rooms: 2 } : party)
+    .map(party => layout && party.children === layout.children
+      && (party.adults === layout.adults || layout.groups.includes(party.adults))
+      ? { adults: layout.adults, children: layout.children, rooms: hasRoomCount ? party.rooms : layout.groups.length }
+      : party)
     .filter((party, index, all) => all.findIndex(other => party.adults === other.adults && party.children === other.children) === index);
   if (!parties.length) issues.add('party');
   return (parties.length ? parties : [undefined]).map(party => {
     const draft = newProfile();
     const unresolved = new Set(issues);
-    if (parentGroup || party && !party.rooms) unresolved.add('rooms');
+    if (parentGroup || layout && !hasRoomCount || party && !party.rooms) unresolved.add('rooms');
     return { draft: { ...draft, value: { ...draft.value, name: searchName(destinationIds), profile: { ...draft.value.profile,
       hard: { originIds: origins, destinationIds: destinationIds.length ? destinationIds : undefined,
         departureDates: departure, nights, totalBudget, ...(direct === 'required' && { maxFlightStops: 0 }) },

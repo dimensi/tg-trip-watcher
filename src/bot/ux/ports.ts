@@ -10,6 +10,12 @@ export interface BotUxActor {
 export interface SearchOverview {
   active: number;
 }
+export interface TripFacts {
+  found: number;
+  indicative: number;
+  familyMinima: string[];
+  sourceMinima: string[];
+}
 
 export interface ProfileSettings {
   readonly name: string;
@@ -31,8 +37,8 @@ export interface BotUxSource {
   readonly enabled: boolean;
 }
 
-export type OfferView = 'recent' | 'best' | 'history' | 'favorites';
-export type OfferDisposition = 'favorite' | 'dismiss';
+export type OfferView = 'recent' | 'best' | 'cheapest' | 'history' | 'favorites' | 'hidden';
+export type OfferDisposition = 'favorite' | 'unfavorite' | 'dismiss' | 'restore';
 export type OfferAction = 'open' | 'favorite' | 'details' | 'compare' | 'dismiss';
 export type OfferActionCallbacks = Readonly<Partial<Record<OfferAction, string>>>;
 
@@ -42,6 +48,10 @@ export interface OfferCard {
   readonly title: string;
   readonly body: string;
   readonly link?: string;
+  readonly favorite?: boolean;
+  readonly hidden?: boolean;
+  readonly unavailable?: boolean;
+  readonly indicative?: boolean;
 }
 
 export interface OfferCards<Projection> {
@@ -55,6 +65,7 @@ export interface OfferCards<Projection> {
 export interface PageRequest {
   readonly limit: number;
   readonly cursor?: string;
+  readonly profileId?: string;
 }
 
 export interface Page<T> {
@@ -70,6 +81,7 @@ export interface ManualImportPreview {
 
 export type BotUxMutation =
   | { readonly kind: 'save-profile'; readonly value: ProfileSettings; readonly expectedRevision: string | null }
+  | { readonly kind: 'delete-profile'; readonly id: string; readonly expectedRevision: string }
   | { readonly kind: 'add-source'; readonly locator: string }
   | { readonly kind: 'set-source-enabled'; readonly id: string; readonly enabled: boolean; readonly expectedRevision: string }
   | { readonly kind: 'remove-source'; readonly id: string; readonly expectedRevision: string }
@@ -100,6 +112,7 @@ export interface BotUxPorts<Projection = OfferCard> {
     configuredChatId(): number | null;
   };
   readonly profiles: {
+    facts?(actor: BotUxActor, profileId: string): TripFacts;
     overview?(actor: BotUxActor): SearchOverview;
     list(actor: BotUxActor, page: PageRequest): Promise<Page<SavedProfile>>;
     get(actor: BotUxActor, id: string): Promise<SavedProfile | null>;

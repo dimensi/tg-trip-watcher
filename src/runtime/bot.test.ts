@@ -258,7 +258,7 @@ test('current sibling and historical versions stay exact through owner menus, fa
   await assert.rejects(f.ports.offers.get({ ownerUserId: stranger.id, chatId: stranger.id }, low.actionId!));
   await f.message('/travel');
   await f.click('Предложения');
-  await f.click('Лучшие');
+  await f.click('Выгодные');
   await f.click(f.ports.offers.render(high).title);
   assert.match(f.latest().payload.text, /150 EUR/);
   await f.click('В избранное');
@@ -266,7 +266,7 @@ test('current sibling and historical versions stay exact through owner menus, fa
   assert.equal((await f.ports.offers.list(actor, 'favorites', { limit: 5 })).items.length, 2);
   await f.message('/travel');
   await f.click('Предложения');
-  await f.click('Лучшие');
+  await f.click('Выгодные');
   await f.click(f.ports.offers.render(high).title);
   await f.click('Скрыть');
   const stale = f.latest();

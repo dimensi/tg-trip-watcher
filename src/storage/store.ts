@@ -1088,12 +1088,18 @@ export class TravelStore {
         const profile = SearchProfileSchema.parse(change.profile);
         const preferences = profilePreferences.parse(change.preferences);
         applied = Boolean(this.putProfile(ownerId, profile.id, change.expectedRevision, { kind: 'native', profile, preferences }, now));
+      } else if (change.kind === 'delete-profile') {
+        applied = this.deleteProfile(ownerId, change.profileId, change.expectedRevision);
       } else if (change.kind === 'offer-disposition') {
         const selected = offerSelection.parse(change.selection);
         const version = this.get<{ logical: string }>('SELECT logical FROM versions WHERE id=? AND generation=?',
           selected.versionId, selected.generation);
-        applied = Boolean(version && this.ownerCanAccess(ownerId, version.logical, change.profileId, true, true, selected.versionId, true)
-          && this.writePreference(ownerId, version.logical, change.disposition === 'favorite' ? { favorite: true } : { dismissed: true }));
+        const removing = change.disposition === 'unfavorite' || change.disposition === 'restore';
+        const retained = version && removing && this.get(`SELECT 1 FROM preferences WHERE owner=? AND logical=?
+          AND ${change.disposition === 'restore' ? 'dismissed' : 'favorite'}=1`, ownerId, version.logical);
+        applied = Boolean(version && (retained || this.ownerCanAccess(ownerId, version.logical, change.profileId, true, true, selected.versionId, true))
+          && this.writePreference(ownerId, version.logical, change.disposition === 'favorite' ? { favorite: true }
+            : change.disposition === 'unfavorite' ? { favorite: false } : { dismissed: change.disposition === 'dismiss' }));
       } else if (change.kind === 'manual-import') {
         const kind = z.enum(['text', 'link']).parse(change.input.kind);
         const value = z.string().trim().min(1).max(3000).parse(change.input.value);
@@ -1231,29 +1237,59 @@ export class TravelStore {
   private ownerOfferRows(ownerId: string, query: OwnerOfferQuery, take: number, logical?: string, potential = false, now = this.clock()):
   { id: string; generation: number; rank: number; created: number }[] {
     const profile = query.profileId ?? null;
-    const order = z.enum(['best','recent']).parse(query.order ?? 'recent');
+    const order = z.enum(['best','recent','cheapest']).parse(query.order ?? 'recent');
     const scope = this.ownerOfferScope(id.parse(ownerId), query);
     const cursor = query.cursor === undefined ? undefined : z.tuple([
       z.literal(scope), z.number(), z.number().int(), id,
     ]).parse(decode(Buffer.from(z.string().max(1024).parse(query.cursor), 'base64url').toString('utf8')));
+    const retained = query.retainUnavailable && !query.profileId && (query.hiddenOnly || query.favoritesOnly);
+    const cursorArgs = [Number(Boolean(cursor)), cursor?.[1] ?? 0, cursor?.[2] ?? 0, cursor?.[3] ?? '', take] as const;
+    if (retained) return this.all(`WITH candidates AS (
+      SELECT v.id,v.generation,v.created,v.logical,0 AS rank,
+        EXISTS (SELECT 1 FROM matches m JOIN profiles p ON p.owner=m.owner AND p.id=m.profile AND p.revision=m.revision
+          WHERE ${this.ownerVisibility(true, potential, now)} AND m.version=v.id) AS available,
+        row_number() OVER (PARTITION BY v.logical ORDER BY v.created DESC,v.id DESC) AS latest
+      FROM preferences f JOIN versions v ON v.logical=f.logical
+      WHERE f.owner=? AND ${query.hiddenOnly ? 'f.dismissed=1' : 'f.favorite=1'}
+        AND EXISTS (SELECT 1 FROM matches m WHERE m.owner=f.owner AND m.version=v.id)
+    ), visible AS (SELECT *, max(available) OVER (PARTITION BY logical) AS has_available FROM candidates)
+    SELECT id,generation,rank,created FROM visible WHERE (available=1 OR (has_available=0 AND latest=1))
+      AND (?=0 OR (rank,created,id)<(?,?,?)) ORDER BY rank DESC,created DESC,id DESC LIMIT ?`,
+    ownerId, null, null, ownerId, ...cursorArgs);
+    const observations = query.observations;
     return this.all(`WITH visible AS (
       SELECT v.id,v.generation,v.created,CASE WHEN ?='best' THEN coalesce(
         max(CASE WHEN json_extract(m.match,'$.status')='eligible' THEN m.rank END),-1.7976931348623157e308)
+        WHEN ?='cheapest' THEN coalesce(max(CASE WHEN json_extract(m.match,'$.status')='eligible'
+          AND json_extract(m.match,'$.estimate.status') IN ('confirmed','calculated')
+          AND json_extract(m.match,'$.estimate.total.currency')='RUB'
+          THEN -CAST(json_extract(m.match,'$.estimate.total.amount') AS REAL) END),-1.7976931348623157e308)
         ELSE 0 END AS rank
       FROM matches m JOIN versions v ON v.id=m.version
       JOIN profiles p ON p.owner=m.owner AND p.id=m.profile AND p.revision=m.revision
       LEFT JOIN preferences f ON f.owner=m.owner AND f.logical=v.logical
       WHERE ${this.ownerVisibility(!query.history, potential, now)} ${query.history ? '' : 'AND coalesce(f.dismissed,0)=0'}
         AND (?=0 OR f.favorite=1) AND (? IS NULL OR v.logical=?)
+        AND (? IS NULL OR json_extract(v.offer,'$.terms.tripType')=?)
+        ${observations ? `AND coalesce(CASE WHEN json_extract(v.offer,'$.terms.tripType')='hotel'
+            THEN json_extract(v.offer,'$.terms.checkInDate') ELSE json_extract(v.offer,'$.terms.departureDate') END,?)>=?
+          AND (SELECT max(unixepoch(json_extract(i.message,'$.observedAt'),'subsec')*1000)
+            FROM appearances a JOIN json_each(a.offer,'$.contributions') c
+            JOIN inbox i ON i.key=source_revision_key(json_extract(c.value,'$.ref.revision'))
+            WHERE a.version=v.id AND a.active=1
+              AND a.offer=(SELECT min(a2.offer) FROM appearances a2 WHERE a2.version=v.id AND a2.active=1)
+              AND CAST(c.key AS INTEGER)<12) BETWEEN ? AND ?` : ''}
       GROUP BY v.id
     ) SELECT id,generation,rank,created FROM visible WHERE (?=0 OR (rank,created,id)<(?,?,?))
-      ORDER BY rank DESC,created DESC,id DESC LIMIT ?`, order, ownerId, profile, profile, Number(Boolean(query.favoritesOnly)),
-    logical ?? null, logical ?? null, Number(Boolean(cursor)), cursor?.[1] ?? 0, cursor?.[2] ?? 0, cursor?.[3] ?? '', take);
+      ORDER BY rank DESC,created DESC,id DESC LIMIT ?`, order, order, ownerId, profile, profile, Number(Boolean(query.favoritesOnly)),
+    logical ?? null, logical ?? null, query.tripType ?? null, query.tripType ?? null,
+    ...(observations ? [observations.fromDeparture,observations.fromDeparture,observations.since,observations.until] : []), ...cursorArgs);
   }
 
   private ownerOfferScope(ownerId: string, query: OwnerOfferQuery): string {
     return key(query.history ? 'offer-history-page' : 'offer-page', ownerId, query.profileId ?? null,
-      query.order ?? 'recent', Boolean(query.favoritesOnly));
+      query.order ?? 'recent', Boolean(query.favoritesOnly), Boolean(query.hiddenOnly), Boolean(query.retainUnavailable),
+      query.tripType ?? null, query.observations ?? null);
   }
 
   private ownerOfferCard(versionId: string, history = false): OwnerOfferCard {
@@ -1279,7 +1315,7 @@ export class TravelStore {
     return this.pageOwnerOffers(ownerId, query, ({ versionId }) => this.ownerOfferCard(versionId, query.history));
   }
 
-  private ownerDetails(ownerId: string, selection: OfferSelection, profileId?: string, history = false, now = this.clock()): OwnerOfferDetails | undefined {
+  private ownerDetails(ownerId: string, selection: OfferSelection, profileId?: string, history = false, now = this.clock(), retained = false, includeHidden = retained): OwnerOfferDetails | undefined {
     const rows = this.all<{ match: string; score: string | null; name: string | null }>(`
       WITH visible AS (
       SELECT m.match,m.score,m.rank,m.profile,json_extract(p.data,'$.preferences.name') AS name,
@@ -1288,25 +1324,34 @@ export class TravelStore {
       JOIN profiles p ON p.owner=m.owner AND p.id=m.profile AND p.revision=m.revision
       LEFT JOIN preferences f ON f.owner=m.owner AND f.logical=v.logical
       WHERE ${this.ownerVisibility(!history, true, now)} AND v.id=? AND v.generation=?
-        ${history ? '' : 'AND coalesce(f.dismissed,0)=0'}
+        ${history || includeHidden ? '' : 'AND coalesce(f.dismissed,0)=0'}
       ) SELECT match,score,name FROM visible WHERE latest=1
         ORDER BY json_extract(match,'$.status')='eligible' DESC,rank DESC,profile`, ownerId, profileId ?? null, profileId ?? null,
     selection.versionId, selection.generation);
-    if (!rows.length) return undefined;
+    const flags = this.get<{ favorite: number; dismissed: number }>(`SELECT f.favorite,f.dismissed
+      FROM preferences f JOIN versions v ON v.logical=f.logical WHERE f.owner=? AND v.id=? AND v.generation=?
+        AND EXISTS (SELECT 1 FROM matches m WHERE m.owner=f.owner AND m.version=v.id)`,
+    ownerId, selection.versionId, selection.generation);
+    if (!rows.length && !(retained && (flags?.favorite || flags?.dismissed))) return undefined;
     const matches = rows.map(({ match, score, name }) => ({
       match: decode<OfferMatch>(match), score: score ? decode<DealScore>(score) : undefined, name: name ?? undefined,
     }));
-    return { ...this.ownerOfferCard(selection.versionId, history), selection, matches };
+    const unavailable = !rows.length;
+    const card = this.ownerOfferCard(selection.versionId, history || unavailable);
+    return { ...card, links: unavailable ? [] : card.links, selection, matches,
+      ...(flags ? { favorite: Boolean(flags.favorite), hidden: Boolean(flags.dismissed) } : {}),
+      ...(unavailable ? { unavailable } : {}) };
   }
 
   public pageOwnerOfferDetails(ownerId: string, query: OwnerOfferQuery = {}) {
-    return this.pageOwnerOffers(ownerId, query, (selection, now) => this.ownerDetails(ownerId, selection, query.profileId, query.history, now)!, true);
+    return this.pageOwnerOffers(ownerId, query, (selection, now) =>
+      this.ownerDetails(ownerId, selection, query.profileId, query.history, now, Boolean(query.retainUnavailable && !query.profileId))!, true);
   }
 
-  public getOwnerOfferDetails(ownerId: string, selection: OfferSelection, history = false, profileId?: string) {
+  public getOwnerOfferDetails(ownerId: string, selection: OfferSelection, history = false, profileId?: string, retained = false, includeHidden = false) {
     id.parse(ownerId);
     offerSelection.parse(selection);
-    return this.db.transaction(() => this.ownerDetails(ownerId, selection, profileId, history))();
+    return this.db.transaction(() => this.ownerDetails(ownerId, selection, profileId, history, this.clock(), retained, includeHidden || retained))();
   }
 
   public compareOwnerOfferDetails(ownerId: string, selections: readonly (OfferSelection & { history: boolean })[]) {

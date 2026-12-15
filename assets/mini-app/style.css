@@ -46,3 +46,8 @@ label[hidden] { display: none; }
 .muted { color: var(--hint); }
 nav { background: var(--base); border-top: 1px solid var(--surface); position: fixed; inset: auto 0 0; display: flex; justify-content: center; gap: 4px; padding: 8px 6px calc(8px + env(safe-area-inset-bottom)); }
 nav button { padding: 6px; flex: 1; max-width: 150px; font-size: clamp(0.73rem, 3.5vw, 0.94rem); }
+.report { width: 100%; height: auto; display: block; margin-block: 12px; }
+.trip-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.badge { color: var(--accent); font-size: .85rem; white-space: nowrap; }
+.trip-stats { border-top: 1px solid var(--hint); padding-top: 10px; color: var(--hint); font-size: .875rem; }
+.trip-stats strong { color: var(--text); display: block; font-size: 1.65rem; }

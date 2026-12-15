@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { sourceRevisionKey, type Money, type OfferVersion, type PriceQuote } from '../domain';
+import { sourceRevisionKey, type Money, type OfferMatch, type OfferVersion, type PriceQuote } from '../domain';
 import { compareAmounts, totalComponents } from '../intelligence/itineraries/money';
 import type { OwnerOfferDetails, TravelStore } from '../storage';
 import { sameListingHistory, type ListingHistoryStore, type ListingReader } from './listingHistory';
@@ -53,16 +53,22 @@ function basisName(basis: PriceQuote['basis']) {
   }[basis.kind];
 }
 
-function quoteUnit(quote: Pick<PriceQuote, 'basis' | 'period'>) {
+export function quoteUnit(quote: Pick<PriceQuote, 'basis' | 'period'>) {
   return basisName(quote.basis) + (quote.period === 'night' ? ' / ночь' : '');
 }
 
-function quoteValue(quote: PriceQuote) {
+export function quoteValue(quote: PriceQuote) {
   const { original } = quote;
   if (original.kind === 'unknown') return 'Цена неизвестна';
   const amount = original.kind === 'exact' ? money(original.amount) : original.kind === 'from'
     ? `от ${money(original.minimum)}` : `${short(original.minimum.amount, 24)}–${money(original.maximum)}`;
   return `${amount} · ${quoteUnit(quote)}`;
+}
+
+export function budgetReviewOf(match: OfferMatch & {
+  budgetReview?: { reason: 'unknown-price-basis' | 'multi-offer-post'; quote: PriceQuote; postUrl: string };
+}) {
+  return match.budgetReview;
 }
 
 function exactPrices(entries: Entry[], profileId?: string): Priced[] {
@@ -116,14 +122,15 @@ function card(entry: Entry, profileId?: string): Row {
     : matches.find(({ match }) => match.status === 'eligible') ?? matches[0])?.match;
   const potential = !eligible(entry);
   const indicative = potential ? match?.indicative ?? matches.find(({ match }) => match.indicative)?.match.indicative : undefined;
-  const quote = indicative?.quote ?? sourcePrice(entry);
+  const review = potential && match ? budgetReviewOf(match) : undefined;
+  const quote = review?.quote ?? indicative?.quote ?? sourcePrice(entry);
   const estimate = profileId ? match?.estimate : undefined;
   const familyTotal = estimate && estimate.status !== 'unknown'
     && estimate.inputs.every(input => offer.contributions.some(source => isDeepStrictEqual(input, source)))
     ? estimate.status === 'lower-bound' ? `От ${money(estimate.total)} на состав`
       : `${money(estimate.total)} · ${estimate.status === 'confirmed' ? 'семейный итог' : 'семейный расчёт'}`
     : undefined;
-  const link = indicative?.postUrl ?? telegramLink(entry);
+  const link = review?.postUrl ?? indicative?.postUrl ?? telegramLink(entry);
   const status = potential ? 'Ориентир · сумма на состав не подтверждена' : undefined;
   const explicitChild = indicative?.sourceChildPriceUnresolved ? 'Источник: цену для ребёнка уточняйте' : undefined;
   return { label: potential ? `Ориентир · ${label(offer)}` : label(offer), value: quote ? quoteValue(quote) : familyTotal ?? 'Исходная цена неизвестна',
@@ -181,16 +188,34 @@ function calendar(entries: Entry[], priced: Priced[], today: string, profileId?:
   }
   const shown = cohorts.sort((a, b) => b.days.size - a.days.size).slice(0, 2);
   const grouped = new Set(shown.flatMap(cohort => [...cohort.entries]));
-  const sections: ReportSection[] = shown.map(({ days }) => ({
-    kind: 'calendar', title: cohortTitle([...days.values()][0].entry.details.offer),
-    days: [...days].sort(([a], [b]) => a.localeCompare(b)).slice(0, displayed).map(([label, item]) => ({
-      label, value: familyPrice(item), detail: sourcePrice(item.entry) && quoteValue(sourcePrice(item.entry)!),
-    })),
-  }));
+  const sections: ReportSection[] = shown.flatMap(({ days }) => {
+    const minima = new Map<string, Priced>();
+    for (const [departure, item] of days) {
+      const ts = Date.parse(departure);
+      const monday = date(ts - ((new Date(ts).getUTCDay() + 6) % 7) * day);
+      const prior = minima.get(monday);
+      if (!prior || compareAmounts(item.estimate.total,prior.estimate.total) < 0n) minima.set(monday,item);
+    }
+    const weeks = [...minima].sort(([a],[b]) => a.localeCompare(b)).slice(0, 12);
+    const first = weeks[0][1];
+    const best = weeks.reduce((min, week) => compareAmounts(week[1].estimate.total,min[1].estimate.total) < 0n ? week : min);
+    const amount = first.estimate.total;
+    return [{
+      kind:'chart', chart:'bar', title:'Минимумы по неделям · ' + cohortTitle(first.entry.details.offer),
+      unit:amount.currency, labels:weeks.map(([monday])=>monday),
+      series:[{name:'Полная цена на состав',values:weeks.map(([,item])=>Number(item.estimate.total.amount))}],
+    },{
+      kind:'calendar',title:`Самая выгодная неделя: ${best[0]} · ${familyPrice(best[1])}`,
+      days:weeks.map(([label,item]) => ({label,value:familyPrice(item),detail:'Вылет ' + item.entry.details.offer.terms.departureDate})),
+    }];
+  });
   const individual = entries.filter(entry => !grouped.has(entry) && (entry.details.offer.terms.departureDate ?? '') >= today)
-    .sort((a, b) => a.details.offer.terms.departureDate!.localeCompare(b.details.offer.terms.departureDate!)).slice(0, displayed);
-  if (individual.length) sections.push({ kind: 'calendar', title: 'Отдельные вылеты · условия различаются или неполны',
-    days: individual.map(entry => {
+    .sort((a, b) => a.details.offer.terms.departureDate!.localeCompare(b.details.offer.terms.departureDate!));
+  for (const [title,group] of [
+    ['Отдельные вылеты · условия различаются',individual.filter(eligible)],
+    ['Требуют уточнения · цены-ориентиры',individual.filter(entry=>!eligible(entry))],
+  ] as const) if (group.length) sections.push({ kind: 'calendar', title,
+    days: group.slice(0, displayed).map(entry => {
       const row = card(entry, profileId);
       return { label: entry.details.offer.terms.departureDate!, value: row.value, detail: [row.detail, routeLabel(entry.details.offer)].filter(Boolean).join(' · ') };
     }),
@@ -323,6 +348,8 @@ export function projectReport(store: Store, ownerId: string, selection: ReportSe
   const today = date(now);
   const page = store.pageOwnerOfferDetails(ownerId, {
     limit: pageSize, profileId, order: family === 'deals' ? 'best' : 'recent', favoritesOnly: filter === 'favorites',
+    tripType: filter !== 'all' && filter !== 'favorites' ? filter : undefined,
+    observations: {since,until:now,fromDeparture:today},
   });
   const entries = page.offers.flatMap(details => {
     const { terms, contributions } = details.offer;
@@ -341,8 +368,15 @@ export function projectReport(store: Store, ownerId: string, selection: ReportSe
     case 'airports': sections = airports(entries, profileId); break;
     case 'budget': sections = budget(entries, priced, profile); break;
     case 'comparison': sections = comparison(entries, priced, now, profileId); break;
-    case 'deals': sections = entries.length ? [{ kind: 'rows', title: 'Доступные профилю наблюдения',
-      rows: entries.slice(0, displayed).map(entry => card(entry, profileId)) }] : []; break;
+    case 'deals': {
+      const groups = [
+        ['Доступные профилю наблюдения',entries.filter(eligible)],
+        ['Требуют уточнения · цены-ориентиры',entries.filter(entry=>!eligible(entry))],
+      ] as const;
+      sections = groups.flatMap(([title,group]) => group.length ? [{ kind: 'rows', title,
+        rows: group.slice(0, displayed).map(entry => card(entry, profileId)) }] : []);
+      break;
+    }
     case 'daily':
     case 'weekly': sections = [{ kind: 'rows', title: 'Совпадения и ориентиры', rows: [
       ...(['package', 'flight', 'hotel'] as const).map(kind => ({ label: tripType[kind],

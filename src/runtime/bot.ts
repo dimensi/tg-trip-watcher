@@ -13,7 +13,7 @@ import { createSQLiteBotPorts, offerCardInput, type BotRuntimePorts } from './bo
 
 import { destinationsOf, type SearchAi } from './searchAi';
 import { startMiniApp, type MiniAppConfig } from './miniApp';
-import { initialReport, projectReport, reportText } from '../reports/projection';
+import { projectReport } from '../reports/projection';
 
 export { createSQLiteBotPorts } from './botPorts';
 export type { BotRuntimePorts } from './botPorts';
@@ -142,7 +142,8 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
           }]);
       });
       if (miniApp) app = startMiniApp(miniApp,{ports, token:bot.token, bound, monitoring, clock, costs, searchAi, sourceCount: options.sourceCount,
-        report: ({ownerUserId}) => reportText(projectReport(instance,String(ownerUserId),initialReport,clock()),12_000),
+        sourceSearchResults: options.sourceSearchResults,
+        report: ({ownerUserId},selection) => projectReport(instance,String(ownerUserId),selection,clock(),schedule?.readListingHistory),
       });
       host.command('travel', (ctx) => registered.open(ctx));
       const middleware = host.middleware();

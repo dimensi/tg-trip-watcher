@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { sourceRevisionKey } from '../domain';
+import { sourceRevisionKey, type Money } from '../domain';
+import { compareAmounts } from '../intelligence/itineraries/money';
+import { budgetReviewOf, quoteUnit, quoteValue } from '../reports/projection';
+import { isDeepStrictEqual } from 'node:util';
 import type { BotUxActor, BotUxMutation, BotUxPorts, PageRequest, SavedProfile } from '../bot/ux';
 import type { BotOwnerAccess } from '../bot/access';
 import { compareOfferSummary, projectOfferCard, type OfferCardInput } from '../notifier/presentation';
@@ -12,30 +15,33 @@ export interface BotRuntimePorts extends Pick<BotUxPorts, 'previewManualImport' 
   /** Apply the committed catalog. Repeated or older generations must be safe for the host. */
   reloadSources?(actor: BotUxActor, snapshot: { generation: number; sources: readonly StoredOwnerSource[] }): Promise<void>;
 }
+type OwnerCardInput = OfferCardInput & Pick<OwnerOfferDetails, 'favorite' | 'hidden' | 'unavailable'>;
 
-const selectionTuple = z.tuple([z.string().min(1), z.number().int().nonnegative(), z.boolean()]);
+const selectionTuple = z.union([z.tuple([z.string().min(1), z.number().int().nonnegative(), z.boolean()]),
+  z.tuple([z.string().min(1), z.number().int().nonnegative(), z.boolean(), z.literal(true)])]);
 const unavailable = 'Предложение уже недоступно.';
 
-function selectionId({ versionId, generation }: OfferSelection, history: boolean): string {
-  return Buffer.from(JSON.stringify([versionId, generation, history])).toString('base64url');
+function selectionId({ versionId, generation }: OfferSelection, history: boolean, unavailable?: boolean): string {
+  return Buffer.from(JSON.stringify([versionId, generation, history, ...(unavailable ? [true] : [])])).toString('base64url');
 }
 
 function parseSelection(value: string) {
   if (value.length > 1024) return undefined;
   try {
-    const [versionId, generation, history] = selectionTuple.parse(JSON.parse(Buffer.from(value, 'base64url').toString()));
-    return { selection: { versionId, generation }, history };
+    const [versionId, generation, history, retained] = selectionTuple.parse(JSON.parse(Buffer.from(value, 'base64url').toString()));
+    return { selection: { versionId, generation }, history, retained };
   } catch {
     return undefined;
   }
 }
 
-export function offerCardInput(details: OwnerOfferDetails, history = false): OfferCardInput {
+export function offerCardInput(details: OwnerOfferDetails, history = false): OwnerCardInput {
   return {
-    offer: details.offer, actionId: selectionId(details.selection, history),
+    offer: details.offer, actionId: selectionId(details.selection, history, details.unavailable),
     matches: details.matches.map(({ match }) => match),
     deal: details.matches.find(({ score }) => score !== undefined)?.score,
     source: { url: details.links[0] },
+    favorite: details.favorite, hidden: details.hidden, unavailable: details.unavailable,
     profileNames: new Map(details.matches.map(({ match, name }) => [match.profileId, name ?? match.profileId])),
   };
 }
@@ -61,7 +67,7 @@ function revisionToken(value: string): number | undefined {
 }
 
 export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwnerAccess,
-  local: BotRuntimePorts, clock = Date.now): BotUxPorts<OfferCardInput> {
+  local: BotRuntimePorts, clock = Date.now): BotUxPorts<OwnerCardInput> {
   const ownerFor = ({ ownerUserId, chatId }: BotUxActor) => {
     const owner = authorization.ownerUserId();
     if (owner === null || owner !== ownerUserId || owner !== chatId || owner !== authorization.configuredChatId()) {
@@ -69,16 +75,63 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
     }
     return String(owner);
   };
-  const project = (input: OfferCardInput) => projectOfferCard(input, new Date(clock()));
+  const project = (input: OwnerCardInput) => {
+    const card = projectOfferCard(input, new Date(clock()));
+    const eligible = input.matches?.some(({status}) => status === 'eligible');
+    const review = !eligible && input.matches?.map(budgetReviewOf).find(Boolean);
+    const body = review ? [
+      'Требует уточнения · сумма на весь состав неизвестна',
+      quoteValue(review.quote),
+      review.reason === 'multi-offer-post' ? 'В публикации несколько вариантов: уточните, к какому относится цена.' : 'Уточните единицу цены у источника.',
+    ].join('\n') : card.body;
+    return { ...card, favorite: input.favorite, hidden: input.hidden, unavailable: input.unavailable,
+      indicative: input.matches?.length ? !eligible : false,
+      body: input.unavailable ? 'Недоступно: больше не подходит ни одному активному поиску.\n' + body : body,
+      link: input.unavailable ? undefined : review ? review.postUrl : card.link };
+  };
   const offer = (actor: BotUxActor, id: string) => {
     const owner = ownerFor(actor);
     const ref = parseSelection(id);
-    const details = ref && storage.getOwnerOfferDetails(owner, ref.selection, ref.history);
-    return details && ref ? offerCardInput(details, ref.history) : null;
+    const details = ref && storage.getOwnerOfferDetails(owner, ref.selection, ref.history, undefined, ref.retained, true);
+    return details && ref ? { ...offerCardInput(details, ref.history), actionId:id } : null;
   };
   return {
     authorization, llm: local.llm,
     profiles: {
+      facts(actor, profileId) {
+        const owner = ownerFor(actor);
+        const family = new Map<string, Money>();
+        const source = new Map<string, Money>();
+        const add = (prices: Map<string,Money>, unit: string, amount: Money) => {
+          const prior = prices.get(unit);
+          if (!prior || compareAmounts(amount,prior) < 0n) prices.set(unit,amount);
+        };
+        let found = 0, indicative = 0;
+        let cursor: string | undefined;
+        do {
+          const page = storage.pageOwnerOfferDetails(owner,{profileId,limit:100,cursor});
+          cursor = page.nextCursor;
+          for (const {offer,matches} of page.offers) {
+            const match = matches[0]?.match;
+            if (!match) continue;
+            if (match.status === 'eligible') found++;
+            else indicative++;
+            const estimate = match.estimate;
+            if (match.status === 'eligible' && (estimate.status === 'confirmed' || estimate.status === 'calculated')
+              && estimate.inputs.every(input => offer.contributions.some(contribution => isDeepStrictEqual(input,contribution))))
+              add(family,`${estimate.total.currency} · на весь состав (${estimate.status === 'confirmed' ? 'итог' : 'расчёт'})`,estimate.total);
+            const quote = budgetReviewOf(match)?.quote ?? match.indicative?.quote
+              ?? (offer.quoteEvidence?.original.state === 'observed' ? offer.terms.quote : undefined);
+            if (quote && quote.original.kind !== 'unknown') {
+              const amount = quote.original.kind === 'exact' ? quote.original.amount : quote.original.minimum;
+              add(source,`${amount.currency} · ${quoteUnit(quote)}`,amount);
+            }
+          }
+        } while (cursor);
+        const labels = (prices: Map<string,Money>) => [...prices].map(([unit, amount]) =>
+          Number(amount.amount).toLocaleString('ru-RU',{maximumFractionDigits:8}) + ' ' + unit);
+        return { found, indicative, familyMinima: labels(family), sourceMinima: labels(source) };
+      },
       overview(actor) {
         const profiles = storage.listProfiles(ownerFor(actor));
         return { active: profiles.filter(({data}) => data.preferences?.enabled !== false).length };
@@ -112,7 +165,8 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
       async list(actor, view, page) {
         const history = view === 'history';
         const result = storage.pageOwnerOfferDetails(ownerFor(actor), {
-          ...page, order: view === 'best' ? 'best' : 'recent', favoritesOnly: view === 'favorites', history,
+          ...page, order: view === 'best' || view === 'cheapest' ? view : 'recent', favoritesOnly: view === 'favorites',
+          hiddenOnly: view === 'hidden', retainUnavailable: view === 'favorites' || view === 'hidden', history,
         });
         return { items: result.offers.map((details) => offerCardInput(details, history)), nextCursor: result.nextCursor };
       },
@@ -158,6 +212,13 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
           if (expectedRevision === undefined) return { status: 'conflict' };
           return { status: storage.applyOwnerMutation(owner, requestId, {
             kind: 'save-profile', profile, preferences, expectedRevision,
+          }) };
+        }
+        case 'delete-profile': {
+          const expectedRevision = revisionToken(mutation.expectedRevision);
+          if (expectedRevision === undefined) return { status: 'conflict' };
+          return { status: storage.applyOwnerMutation(owner, requestId, {
+            kind: 'delete-profile', profileId: mutation.id, expectedRevision,
           }) };
         }
         case 'offer-disposition': {

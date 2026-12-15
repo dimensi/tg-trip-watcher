@@ -438,8 +438,21 @@ export function setProfileField(draft: ProfileDraft, field: DraftField, value: s
   if (typeof field !== 'string') {
     const criterionField = criteriaFields[field.index];
     const criteria = criterionField.set(profile[field.tier], value);
-    const next = field.tier === 'hard' && criterionField.key === 'originIds'
+    let next = field.tier === 'hard' && criterionField.key === 'originIds'
       ? withOrigins(profile, criteria.originIds) : { ...profile, [field.tier]: criteria };
+    if (field.tier === 'hard' && criterionField.key === 'tripTypes') {
+      const types = next.hard.tripTypes;
+      if (types?.length === 1) {
+        const incompatible: (keyof Criteria)[] = types[0] === 'flight'
+          ? ['hotelIds','minHotelStars','mealPlanIds','transferIncluded','nights']
+          : types[0] === 'hotel' ? ['originIds','originAirports','maxFlightStops','minCheckedBags','transferIncluded'] : [];
+        next = { ...next, hard: { ...next.hard }, preferred: { ...next.preferred } };
+        for (const key of incompatible) {
+          delete next.hard[key];
+          delete next.preferred[key];
+        }
+      }
+    }
     const result = SearchProfileSchema.safeParse(next);
     if (!result.success && result.error.issues.some(({ path }) => path[0] === field.tier)) throw new Error('Invalid criterion');
     return { ...draft, value: { ...settings, profile: next } };

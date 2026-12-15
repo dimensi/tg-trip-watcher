@@ -12,7 +12,7 @@ import type { SearchProfile } from '../../domain';
 import {
   ageText, ageToday, arrangeRooms, birthDate, criteriaFields, criterionField, dates, dateWindow, departureDay, describeProfile, editProfile, fieldHint,
   FieldError, fillRooms, flightOnly, moveTraveler, needsRooms, newProfile, partyInputs, placeName, places, plural, profileFields, roomsText, withOrigins,
-  needsInfantAge, setProfileField, setRooms, travelerLabel, validateProfile, withParty,
+  needsInfantAge, searchSummary, setProfileField, setRooms, travelerLabel, validateProfile, withParty,
   type DraftField, type PartyInputs, type ProfileDraft, type ProfileField, type TravelerInput,
 } from './profile';
 
@@ -79,7 +79,7 @@ export interface BotUx<C extends Context = Context> {
 }
 
 const offerLabels: Record<OfferView, string> = {
-  recent: 'Недавние', best: 'Лучшие', history: 'История', favorites: 'Избранное',
+  recent: 'Свежие', best: 'Выгодные', cheapest: 'Дешевле всего', history: 'История', favorites: 'Избранное', hidden: 'Скрытые',
 };
 
 const shortened = (text: string, limit: number) =>
@@ -598,7 +598,8 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
       const status = result.status === 'applied' ? (result.message ? shortened(result.message, 1200) : saved)
         : result.status === 'conflict' ? 'Данные изменились. Откройте список и повторите действие.'
           : 'Действие отклонено.';
-      await screen(c, a, status, mutation.kind === 'save-profile' ? [[profilesButton], [menuButton]] : [[menuButton]]);
+      await screen(c, a, status, mutation.kind === 'save-profile' || mutation.kind === 'delete-profile'
+        ? [[profilesButton], [menuButton]] : [[menuButton]]);
     };
   }
 
@@ -608,11 +609,28 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const rows: Rows<C> = page.items.slice(0, pageLimit).map(({ enabled, name, profile: { id } }) => [[
       (enabled ? '● ' : '○ ') + name, (c, a) => profileDetails(c, a, id),
     ]]);
-    const title = page.items.length ? 'Мои поиски' : 'Поисков пока нет.';
-    await screen(ctx, actor, title, [
+    const title = page.items.length ? 'Мои поездки' : 'Поисков пока нет.';
+    const cards = page.items.map(saved => {
+      const facts = ports.profiles.facts?.(actor,saved.profile.id);
+      const status = travel?.sourceSearchResults?.(saved.profile.id);
+      return [saved.name + ' · ' + (saved.enabled ? 'включён' : 'выключен'), describeTrip(saved.profile),
+        facts && `Найдено: ${facts.found} · Требуют уточнения: ${facts.indicative}`,
+        facts && 'Минимум на состав: ' + (facts.familyMinima.join('; ') || 'пока нет'),
+        facts?.sourceMinima.length && 'Минимум источника: ' + facts.sourceMinima.join('; '),
+        status && shortened(status,430),
+      ].filter(Boolean).join('\n');
+    });
+    await screen(ctx, actor, [title, ...cards].join('\n\n'), [
       ...rows, ...navigation(page, request, (next) => (c, a) => profiles(c, a, next)),
       [['Создать поиск', createSearch]], [menuButton],
     ]);
+  }
+
+  function describeTrip(profile: SearchProfile) {
+    const adults = profile.travelers.filter(({role}) => role === 'adult').length;
+    const children = profile.travelers.length - adults;
+    return [searchSummary(profile), `${adults} взр. + ${children} дет. · ${profile.rooms.length} ном.`,
+      profile.hard.departureDates && dateWindow(profile.hard.departureDates)].filter(Boolean).join('\n');
   }
 
   async function profileDetails(ctx: C, actor: BotUxActor, id: string): Promise<void> {
@@ -627,8 +645,12 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
       })]],
       ...(travel?.searchAi ? [[['Ключевые слова',(c,a) => keywords(c,a,saved.profile.id)] as Button<C>]] : []),
       ...(sourceResults ? [[['Результаты TEZ', (c, a) => screen(c, a,
-        travel?.sourceSearchResults?.(id) ?? 'Результаты TEZ недоступны.',
+        travel?.sourceSearchResults?.(id) ?? 'Результаты источников недоступны.',
         [[['К поиску', (cc, aa) => profileDetails(cc, aa, id)], menuButton]])] as Button<C>]] : []),
+      [['Удалить поиск', (c, a) => confirmation(c, a, 'Удалить поиск «' + saved.name + '»?',
+        { kind: 'delete-profile', id, expectedRevision: saved.revision },
+        (cc, aa) => profileDetails(cc, aa, id), [], 'Поиск удалён.')]],
+      [['Предложения поиска', (c, a) => offerList(c,a,'best',undefined,id)]],
       [profilesButton, menuButton],
     ]);
   }
@@ -675,11 +697,15 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
   }
 
   function additional(ctx: C, actor: BotUxActor, draft: ProfileDraft): Promise<void> {
-    return screen(ctx, actor, 'Дополнительно', [
+    const consent = draft.value.profile.tezFamilyConsent === true;
+    return screen(ctx, actor, 'Дополнительно\n\nПо желанию можно разрешить передачу даты рождения ребёнка в TEZ TOUR для поиска цены на семью. Без согласия анонимный поиск продолжится.', [
       [['Название', (c, a) => editField(c, a, draft, 'name', { next: additional, back: additional })]],
       [['Обязательные условия', (c, a) => criteria(c, a, draft, 'hard')]],
       [['Предпочтения', (c, a) => criteria(c, a, draft, 'preferred')]],
       [['Настройки уведомлений', (c, a) => notificationSettings(c, a, draft)]],
+      [[consent ? 'TEZ: отозвать согласие' : 'TEZ: разрешить передачу даты рождения', (c, a) => additional(c, a, {
+        ...draft, value: { ...draft.value, profile: { ...draft.value.profile, tezFamilyConsent: !consent } },
+      })]],
       [['К поиску', (c, a) => editor(c, a, draft)]],
     ]);
   }
@@ -833,13 +859,20 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     ]);
   }
 
-  async function offerList(ctx: C, actor: BotUxActor, view: OfferView, cursor?: string): Promise<void> {
-    const request = { limit: pageLimit, cursor };
+  async function offerList(ctx: C, actor: BotUxActor, view: OfferView, cursor?: string, profileId?: string): Promise<void> {
+    const request = { limit: pageLimit, cursor, profileId };
     const page = await ports.offers.list(actor, view, request);
     const cards = page.items.slice(0, pageLimit).map((item) => ports.offers.render(item));
-    await screen(ctx, actor, offerLabels[view] + (cards.length ? '' : '\nПока нет предложений.'), [
-      ...cards.map((card): Button<C>[] => [[card.title, (c, a) => offerDetails(c, a, card.id)]]),
-      ...navigation(page, request, (next) => (c, a) => offerList(c, a, view, next)),
+    const indicative = cards.filter(card => card.indicative);
+    const direct = cards.filter(card => !card.indicative);
+    await screen(ctx, actor, offerLabels[view] + (view === 'cheapest' ? ' · по оценке на состав в RUB' : '')
+      + (cards.length ? '' : '\nПока нет предложений.')
+      + (indicative.length ? `\nТребуют уточнения: ${indicative.length} на этой странице (помечены «≈»).` : ''), [
+      ...[...direct, ...indicative].map((card): Button<C>[] => [[(card.indicative ? '≈ ' : '') + card.title, (c, a) => offerDetails(c, a, card.id)]]),
+      ...navigation(page, request, (next) => (c, a) => offerList(c, a, view, next, profileId)),
+      ...(profileId ? [(['cheapest','best','recent'] as const).map((sort): Button<C> => [
+        (sort === view ? '✓ ' : '') + offerLabels[sort], (c,a) => offerList(c,a,sort,undefined,profileId),
+      ])] : []),
       [['К предложениям', offerMenu], menuButton],
     ]);
   }
@@ -854,7 +887,10 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
   function offerActions(id: string): Record<OfferAction, Action<C>> {
     return {
       open: (c, a) => offerDetails(c, a, id),
-      favorite: (c, a) => disposition(c, a, id, 'favorite'),
+      favorite: async (c, a) => {
+        const card = await getCard(a,id);
+        return disposition(c,a,id,card?.favorite ? 'unfavorite' : 'favorite');
+      },
       dismiss: (c, a) => disposition(c, a, id, 'dismiss'),
       details: async (c, a) => {
         const explanation = await ports.offers.explain(a, id);
@@ -870,8 +906,12 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const url = card.link && boundedUrl(card.link, cardLinkLimit);
     const actions = offerActions(card.id);
     await screen(ctx, actor, shortened(card.title, 350) + '\n\n' + shortened(card.body, 6200) + (url ? '\n\n' + url : ''), [
-      [['В избранное', actions.favorite], ['Скрыть', actions.dismiss]],
-      [['Почему подходит', actions.details], ['К сравнению', actions.compare]],
+      [
+        ...(card.favorite || !card.unavailable ? [[card.favorite ? 'Убрать из избранного' : 'В избранное', actions.favorite] as Button<C>] : []),
+        ...(card.hidden || !card.unavailable ? [[card.hidden ? 'Восстановить' : 'Скрыть',
+          card.hidden ? (c: C, a: BotUxActor) => disposition(c,a,id,'restore') : actions.dismiss] as Button<C>] : []),
+      ],
+      ...(!card.unavailable ? [[['Почему подходит', actions.details], ['К сравнению', actions.compare]] as Button<C>[]] : []),
       [['К предложениям', offerMenu], menuButton],
     ]);
   }
@@ -879,14 +919,15 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
   async function disposition(ctx: C, actor: BotUxActor, id: string, change: OfferDisposition): Promise<void> {
     const card = await getCard(actor, id);
     if (!card) return screen(ctx, actor, 'Предложение уже недоступно.', [[menuButton]]);
-    const label = change === 'favorite' ? 'Добавить в избранное?' : 'Скрыть предложение?';
+    const label = { favorite:'Добавить в избранное?', unfavorite:'Убрать из избранного?',
+      dismiss:'Скрыть предложение?', restore:'Восстановить предложение?' }[change];
     await confirmation(ctx, actor, label + '\n\n' + shortened(card.title, 350) + '\n\n' + shortened(card.body, 6200),
       { kind: 'offer-disposition', id, disposition: change }, (c, a) => offerDetails(c, a, id));
   }
 
   async function selectForCompare(ctx: C, actor: BotUxActor, id: string): Promise<void> {
     const card = await getCard(actor, id);
-    if (!card) return screen(ctx, actor, 'Предложение уже недоступно.', [[menuButton]]);
+    if (!card || card.unavailable) return screen(ctx, actor, 'Предложение уже недоступно.', [[menuButton]]);
     const selection = sessionFor(actor).comparison;
     if (selection.size >= comparisonLimit && !selection.has(id)) {
       return compare(ctx, actor, 'Уберите один вариант, чтобы добавить новый.');

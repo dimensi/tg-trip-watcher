@@ -5,6 +5,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { projectReport } from '../reports/projection';
 import { openSQLiteTravelRuntime } from '../services/sqliteTravelRuntime';
 import { dryRunManualPaste } from '../sources/manual';
 import { createSQLiteBotPorts } from './botPorts';
@@ -53,7 +54,8 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   const local = {diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]})};
   const ports = createSQLiteBotPorts(storage,authorization,local,clock);
   const app = createMiniApp({url:origin,port:3000,menu:false},
-    {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',report:()=>''});
+    {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',sourceSearchResults:id=>`Статус ${id}`,
+      report:(actor,selection)=>projectReport(storage,String(actor.ownerUserId),selection,clock())});
   t.after(async()=>{await app.close();await pipeline.stop();storage.close();rmSync(dir,{force:true,recursive:true});});
   await new Promise<void>((resolve,reject) => app.server.once('error',reject).listen(socketPath,resolve));
   function send(path:string, data?:string, payload?:unknown, requestOrigin=origin) {
@@ -97,6 +99,7 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   const mixed = JSON.parse((await send('/api/home',sign(owner))).body);
   assert.equal(mixed.active,1);
   assert.equal(mixed.profiles[0].name,'Семья');
+  assert.equal(mixed.profiles[0].sourceResults,'Статус family');
   bound=false;
   assert.equal((await send('/api/home',sign(owner))).status,401);
   bound=true;
@@ -143,10 +146,38 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.equal(items.length,1);
   assert.match(best.body,/Пхукет|HKT/u);
   assert.doesNotMatch(best.body,/Анталья|AYT/u);
+  const { text, image } = JSON.parse((await send('/api/reports?family=deals&days=7&filter=package&profile=family',sign(owner))).body);
+  assert.match(text,/за 7 сут.*Только пакеты/u);
+  assert.match(text,/98000 RUB · с человека/u);
+  assert.equal(Buffer.from(image,'base64').subarray(1,4).toString(),'PNG');
+  const flights = JSON.parse((await send('/api/reports?family=deals&days=7&filter=flight&profile=family',sign(owner))).body);
+  assert.doesNotMatch(flights.text,/98000/u);
 
   const change = {kind:'offer-disposition',disposition:'favorite',id:items[0].id,requestId:randomUUID()};
   assert.equal((await send('/api/action',sign(owner),change,'https://elsewhere.invalid')).status,403);
   assert.equal((await send('/api/action',sign(owner),change)).status,200);
   const favorites = JSON.parse((await send('/api/offers?view=favorites',sign(owner))).body);
   assert.deepEqual(favorites.items.map(({id}: {id: string})=>id),[items[0].id]);
+  const disposition = async (name:string) => send('/api/action',sign(owner),{...change,disposition:name,requestId:randomUUID()});
+  assert.equal((await disposition('dismiss')).status,200);
+  assert.equal(JSON.parse((await send('/api/offers?view=best',sign(owner))).body).items.length,0);
+  assert.equal(JSON.parse((await send('/api/offers?view=hidden',sign(owner))).body).items[0].hidden,true);
+  assert.equal((await disposition('restore')).status,200);
+  assert.equal(JSON.parse((await send('/api/offers?view=best&profile=family',sign(owner))).body).items.length,1);
+  const disable = {...update,requestId:randomUUID(),expectedRevision:reopened.revision,value:{...update.value,enabled:false}};
+  assert.equal((await send('/api/action',sign(owner),disable)).status,200);
+  const disabled = JSON.parse((await send('/api/home',sign(owner))).body).profiles[0];
+  assert.equal(disabled.facts.found,0);
+  assert.equal(JSON.parse((await send('/api/offers?view=favorites',sign(owner))).body).items[0].unavailable,true);
+  const removal = {kind:'delete-profile',id:profile.id,expectedRevision:disabled.revision,requestId:randomUUID()};
+  assert.equal((await send('/api/action',sign(owner),{...removal,expectedRevision:reopened.revision})).status,409);
+  removal.requestId = randomUUID();
+  assert.equal((await send('/api/action',sign(owner),removal)).status,200);
+  assert.equal((await send('/api/action',sign(owner),removal)).status,200);
+  assert.equal(JSON.parse((await send('/api/home',sign(owner))).body).profiles.length,0);
+  const retained = JSON.parse((await send('/api/offers?view=favorites',sign(owner))).body).items[0];
+  assert.equal(retained.unavailable,true);
+  assert.equal(retained.link,undefined);
+  assert.equal((await send('/api/action',sign(owner),{...change,id:retained.id,disposition:'unfavorite',requestId:randomUUID()})).status,200);
+  assert.equal(JSON.parse((await send('/api/offers?view=favorites',sign(owner))).body).items.length,0);
 });

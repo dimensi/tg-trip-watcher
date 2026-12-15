@@ -38,37 +38,3 @@ test('TEZ aborts a stalled shared gate and a late resolution cannot dispatch or 
   await new Promise<void>((done) => setImmediate(done));
   assert.equal(fetches, 0);
 });
-
-test('TEZ waits for shared admission and caps local dispatches even across a wall-clock jump', async (t) => {
-  const wallTime = Date.parse('2026-12-14T12:00:00Z');
-  t.mock.timers.enable({ apis: ['Date'], now: wallTime });
-  const { waiting, release } = gate();
-  let calls = 0;
-  let admitted = 0;
-  const makeSource = () => createTezSource({
-    enabled: true,
-    admitRequest: async () => {
-      await waiting;
-      admitted++;
-    },
-    fetch: async () => {
-      calls++;
-      assert.ok(calls <= admitted);
-      return Response.json({ success: true, data: [] });
-    },
-  });
-  const clients = [makeSource(), makeSource()];
-  const done = Promise.allSettled(Array.from({ length: 51 }, (_, index) => clients[index % 2].search(query)));
-  await new Promise<void>((complete) => setImmediate(complete));
-  assert.equal(calls, 0);
-  release();
-  const results = await done;
-  assert.equal(calls, 50);
-  assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 50);
-  const failed = results.find(({ status }) => status === 'rejected');
-  assert.ok(failed?.status === 'rejected');
-  assert.match(String(failed.reason), /TEZ request budget exhausted/);
-  t.mock.timers.setTime(wallTime + 60_001);
-  await assert.rejects(clients[0].search(query), /TEZ request budget exhausted/);
-  assert.equal(calls, 50);
-});

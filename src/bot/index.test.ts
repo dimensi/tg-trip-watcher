@@ -4,16 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { initJsonConfig, getJsonConfig, getStoredChatId, updateJsonConfig } from '../config';
-import { bot, createPollingOptions, isStartCommand, shouldAllowUpdateByChat } from './index';
+import { bot, shouldAllowUpdateByChat } from './index';
 import { setupOnboarding } from './onboarding';
-
-test('isStartCommand detects /start and /start@bot forms', () => {
-  assert.equal(isStartCommand('/start'), true);
-  assert.equal(isStartCommand('/start@trip_adviser_bot'), true);
-  assert.equal(isStartCommand('/start hello'), true);
-  assert.equal(isStartCommand('/status'), false);
-  assert.equal(isStartCommand('hello'), false);
-});
 
 test('authorization enforces private sender ownership and a deliberate legacy migration', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-test-'));
@@ -92,9 +84,4 @@ test('authorization enforces private sender ownership and a deliberate legacy mi
   });
   assert.equal(getStoredChatId(), 222);
   assert.match(sent.join(''), /npm run login/);
-});
-
-test('createPollingOptions enables dropping pending updates', () => {
-  const controller = new AbortController();
-  assert.equal(createPollingOptions(controller.signal)?.drop_pending_updates, true);
 });

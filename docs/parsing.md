@@ -23,7 +23,7 @@ Pass the original text, caption, source revision, publication timestamp and UTF-
 
 Price basis attaches to the selected local amount and its contiguous qualifiers. Notes such as `цену для ребёнка уточняйте` and `для ребёнка стоимость отдельно` leave child pricing unresolved while preserving an observed quote for two adults. Competing attached bases joined by `или`, `либо` or a slash and unclear party composition leave the basis unresolved. This includes alternatives across a line break or an attached price period. Model spans that stop before an attached alternative are rejected.
 
-The version change applies to new text parses and unfinished work eligible for handoff. Activation does not bulk-backfill completed observations. A later admission of the same revision may enqueue a parse under the new active version. The separate `stage1IntroSmoke` fixtures preserve the synthetic smoke inputs and observed baseline. Exact live response offsets were unavailable. The regression exercises local recovery with zero model reservations and does not establish live fallback accuracy.
+The version change applies to new text parses and unfinished work eligible for handoff. Activation does not bulk-backfill completed observations. A later admission of the same revision may enqueue a parse under the new active version. Local regressions do not establish live extraction quality.
 
 - A typed heading, bullet, route line, known destination-and-nights heading or compact separator can begin a variant. Date-only flight and stay labels stay with the current variant. Itinerary routes and property or stay components stay with an explicit package unless the listing advertises a separate ticket or room. Routes require a route position and two resolved city or airport endpoints. The parser recognizes bullets and spaced list dashes before classifying component and price headings while preserving original offsets. Wrapped inclusion, party and price details stay with their offer. Positive inclusion of the flight makes a supported flight heading part of the package itinerary. Inclusion of luggage, a hotel or a transfer does not qualify the ticket. The same flight intervals control offer splitting and prevent included ticket charges from supplying the package base price. An inclusion statement stays with the nearest heading it qualifies, including through its ticket price label or a wrapped amount. A negated statement preserves an independently advertised flight. When an included flight cannot be attached safely, the parser omits that fragment and keeps the separately evidenced offers. An explicitly priced ticket can start a separate listing even when the ticket price appears shortly after its route. An unnamed cancellation status applies within its segmented listing. The parser establishes offer and status intervals before excluding any named cancellations. An inactive listing keeps its own price and links within its interval. A separate route-named status matches the final scoped endpoints across the post, including endpoints inherited from a shared header. If that route could refer to several listings, the parser withholds those matches and reports an issue. Free-cancellation policies and cancellation penalties do not withdraw an offer or supply the base fare. A route-specific cancellation heading can introduce wording on its own line or in the next nearby clause. Penalties, minimums, ranges and amount-first cancellation terms are treated as policy when the heading does not explicitly withdraw the route. Named policies and their wrapped details stay outside commercial terms. An unlabeled URL inside a named policy is left unattributed. An explicit withdrawal inside a named policy stays bound to that route, including when the assertion follows a penalty in a separate clause. Separator detection inspects at most 120 UTF-16 code units after each delimiter. Known direct-package layouts with a canonical destination and nights in the title, a labeled departure city, a date block and a supported quote can establish a package. The generic date block supplies the package start; its end stays independent of any return flight or checkout. Independently priced lines can also split variants. An explicit `Для всех вариантов:` or `Для всех предложений:` header makes type, endpoints and labeled date or duration fields available within the section. A blank line closes it. A candidate-local observation takes priority over shared facts for the same field. Equivalent canonical places and calendar dates agree even when source wording or evidence states differ. Unscoped surrounding facts and post-wide links stay unattributed.
 - Country IDs use ISO 3166-1 alpha-2 and city IDs use IATA city or metro codes. An explicit airport code in a route can supply a city ID and separate airport code, as in `SVO → SAW` yielding `MOW` and `IST` plus `SVO` and `SAW`. A known city name supplies the city ID. The versioned vocabulary is finite.
@@ -69,34 +69,9 @@ env -i PATH="$PATH" TZ=UTC npm run --silent parse-post -- \
 env -i PATH="$PATH" TZ=UTC DOTENV_CONFIG_PATH=/dev/null \
   TELEGRAM_API_ID=12345 TELEGRAM_API_HASH=offline-hash \
   BOT_TOKEN=offline-token OPENROUTER_API_KEY=offline-key LOG_LEVEL=silent npm test
-
-env -i PATH="$PATH" TZ=UTC ./node_modules/.bin/tsx src/parser/fixtures/stage1Benchmark.ts
 ~~~
 
 The structured CLI also reads stdin and preserves original offsets. The legacy command still accepts `--config` and its original text argument or stdin.
 
-## Frozen benchmark
 
-`src/parser/fixtures/stage1Corpus.ts` defines clean-room corpus v1 with 18 synthetic posts, 37 labeled offers and hard negatives. All amounts, wording, booking examples and replay responses were authored for the fixture. Hosts use `.example`. The corpus excludes scraped Telegram material and private account content. See the [Telegram content licensing terms](https://telegram.org/tos/content-licensing).
-
-The runner archives exact baseline `921ef2bc61ecf1445704e86cf06cde8cde8ee68a` into a temporary directory and uses an in-process network stub for its OpenRouter calls. It verifies the prompt's source slice and injects the frozen response. Stage 1 uses its span stub on the same text and caption, with original entity metadata also available to Stage 1. Legacy receives the two text fields joined in source order because its API takes one string. The archive is removed after execution. No ref, worktree or provider state changes. The runner records live measurements separately from offline calls and spend. No live model was run.
-
-Pairs use corroborating identity evidence such as a booking link plus an additional fact, place and date, or amount and place/date. Equal amount alone cannot pair. The only-type label can pair with the same trip type in the intentionally ambiguous fixture. The scorer first maximizes the number of supported one-to-one pairs, then maximizes total evidence strength. Iteration order breaks exact ties deterministically.
-
-The scorer projects every distinct candidate URL, every known emitted term or quote component, and the attribution certainty of labeled observed prices. It counts incorrect or unsupported supplied fields on paired rows as fabricated and reports supplied fields on unmatched rows separately. Explicit unresolved markers are counted separately from supplied values and silent absences. Completeness divides correct labeled fields by all labeled fields, including missed offers. The report includes per-post counts so the 22-row cap fixture can be identified separately. Gold v1 supports the core fields and one correct URL per offer. Optional terms, multiple correct URLs and locator correctness lack positive gold labels. The scorer counts extra supplied fields, and focused regressions cover these behaviors separately. The frozen corpus and its two response replays are unchanged.
-
-| Offline metric | Legacy 921ef2b | Stage 1 |
-| --- | ---: | ---: |
-| Offer precision | 29/34 (85.3%) | 37/37 (100%) |
-| Offer recall | 29/37 (78.4%) | 37/37 (100%) |
-| Correct labeled fields | 67/339 | 339/339 |
-| Price, currency, basis and period | 29/137 | 137/137 |
-| Dates and nights | 4/50 | 50/50 |
-| Geographic IDs and airports | 32/47 | 47/47 |
-| Fabricated fields on paired rows | 136 | 0 |
-| Supplied fields on unmatched rows | 35 | 0 |
-| Explicit unresolved markers | 0 | 239 |
-| Model calls | 17 | 2 |
-| Offline provider spend | USD 0 | USD 0 |
-
-The frozen corpus v1 SHA-256 is `102d98aa97756c906c8e6f1dfef366df16874702cb606e25c0631bff0a0cc560`. The results measure this corpus and its synthetic response replays. They do not estimate live model quality, real channel performance or production cost. Review reproductions are colocated unit tests and do not alter corpus v1.
+For evaluation of the deployed whole-post parser (not Stage 1 or the legacy comparison), see [Test budget and live evaluation](testing.md).

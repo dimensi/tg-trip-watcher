@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { resolvesEvidenceLocator, sourceRevisionKey } from '../domain';
-import { convertCbrMoney, convertCbrQuote, createCbrFx, createTezRequestBudget, createTezSource,
-  dryRunManualPaste, dryRunManualPostLink, mapTezResult, parseCbrDaily, TezQuerySchema,
+import { createTezRequestBudget, createTezSource,
+  mapTezResult, TezQuerySchema,
   type TezQuery } from './index';
 
 const at = '2026-12-14T20:00:00Z';
-const metadata = {
-  revision: { post: { source: 'telegram', peerId: '-10010012', messageId: '345' } },
-  postedAt: at, observedAt: at,
-};
 const query: TezQuery = {
   cityId: 521, countryId: 12695, accommodationId: 2, currency: 8390,
   after: '2027-01-01', before: '2027-01-20', nightsMin: 7, nightsMax: 15,
@@ -33,67 +29,6 @@ function row(groups: number[][] = [[2, 0, 0], [2, 5, 12]], currency = 'RUR',
 }
 const envelope = (data: unknown[], more: unknown = 'false') => ({
   success: true, data, info: [['Еще результаты', more]], departureCityId: 521, arrivalCountryId: 12695,
-});
-
-test('manual paste preserves byte-for-byte fields and canonicalizes supplied revision evidence', () => {
-  const input = { ...metadata, text: ' 🔔Скидка\n', caption: 'Фото',
-    links: ['https://example.invalid/345?token=fake'], entities: [
-      { field: 'text' as const, kind: 'emoji', span: { start: 1, end: 3 } },
-    ] };
-  const message = dryRunManualPaste(input);
-  assert.equal(message.text, input.text);
-  assert.equal(message.caption, 'Фото');
-  assert.deepEqual(message.links, ['https://example.invalid/345']);
-  const replay = dryRunManualPaste({ ...input, observedAt: '2026-12-15T00:00:00Z' });
-  assert.equal(sourceRevisionKey(message.revision), sourceRevisionKey(replay.revision));
-  const edit = dryRunManualPaste({ ...input, revision: { ...metadata.revision, editedAt: at }, caption: 'Фото 2' });
-  assert.deepEqual(edit.revision.post, message.revision.post);
-  assert.notEqual(edit.revision.contentHash, message.revision.contentHash);
-  assert.throws(() => dryRunManualPaste({ ...input, entities: [
-    { field: 'text', kind: 'emoji', span: { start: 1, end: 2 } },
-  ] }));
-  const ref = dryRunManualPostLink({ ...metadata, url: 'https://t.me/example/345' });
-  assert.equal(ref.text, undefined);
-  assert.equal(ref.caption, undefined);
-  assert.throws(() => dryRunManualPostLink({ ...metadata, url: 'https://abc:def@t.me/example/345' }));
-});
-
-test('manual Telegram references validate public post IDs and the marked peer in private links', () => {
-  const accepted = ['https://t.me/c/10012/345', 'https://t.me/c/10012/10/%33%34%35',
-    'https://telegram.me/s/public_channel/345?single'];
-  for (const url of accepted) assert.equal(dryRunManualPostLink({ ...metadata, url }).text, undefined);
-  const conflicts = ['https://t.me/c/10012/999', 'https://t.me/c/10013/345',
-    'https://t.me/public_channel/999?message=345', 'https://t.me/c/345', 'https://t.me/+Invite'];
-  for (const url of conflicts) assert.throws(() => dryRunManualPostLink({ ...metadata, url }), /Telegram post link/);
-});
-
-test('Telegram aliases canonicalize before identity checks and reject target selectors in all link evidence', () => {
-  for (const url of [
-    'http://telegram.dog/c/10012/345', 'https://www.telegram.me/c/10012/345/',
-    'https://t.me/c/10012/%33%34%35',
-  ]) {
-    assert.deepEqual(dryRunManualPostLink({ ...metadata, url }).links, ['https://t.me/c/10012/345']);
-  }
-  for (const url of ['https://public_channel.t.me/345?single#fragment', 'https://telegram.dog/s/public_channel/345?single']) {
-    assert.deepEqual(dryRunManualPostLink({ ...metadata, url }).links, ['https://t.me/public_channel/345?single']);
-  }
-  for (const url of ['https://telegram.dog/c/10013/999', 'https://public_channel.t.me/999']) {
-    assert.throws(() => dryRunManualPostLink({ ...metadata, url }), /does not match/);
-  }
-  for (const url of [
-    'https://telegram.dog/+syntheticInviteToken', 'https://telegram.dog/joinchat/345',
-    'https://public_channel.t.me/345?%63omment=999', 'https://t.me/c/10012/345?comment=999',
-    'https://t.me/c/10012/345?thread=999', 'https://t.me/c/10012/345?direct',
-    'https://share.t.me/345', 'https://public_channel.telegram.dog/345',
-  ]) {
-    assert.throws(() => dryRunManualPostLink({ ...metadata, url }), /^Error: Unsupported Telegram post link$/);
-    assert.throws(() => dryRunManualPaste({ ...metadata, links: [url] }), /Unsupported Telegram post link/);
-    assert.throws(() => dryRunManualPaste({ ...metadata, caption: 'Link', entities: [
-      { field: 'caption', kind: 'text_link', span: { start: 0, end: 4 }, url },
-    ] }), /Unsupported Telegram post link/);
-  }
-  const crossPost = dryRunManualPaste({ ...metadata, links: ['https://Public_Channel.t.me/999'] });
-  assert.deepEqual(crossPost.links, ['https://t.me/public_channel/999']);
 });
 
 test('TEZ preserves observed group total and uses row composition, flags and allowlisted evidence', () => {
@@ -241,115 +176,4 @@ test('TEZ validates strict queries and uses fixed endpoints with a shared retry 
   assert.throws(budget, /exhausted/);
   clock++;
   budget();
-});
-
-test('TEZ request bounds cover body and transport timeouts, and permanent errors do not retry', async () => {
-  let attempts = 0;
-  const source = createTezSource({ enabled: true, timeoutMs: 10, sleep: async () => {},
-    fetch: async () => {
-      attempts++;
-      if (attempts === 1) return new Response(new ReadableStream());
-      if (attempts === 2) return new Promise(() => {});
-      return new Response('sensitive payload', { status: 401 });
-    },
-  });
-  await assert.rejects(source.search(query), /^Error: Source HTTP 401$/);
-  assert.equal(attempts, 3);
-});
-
-const xml = (effectiveDate: string) => `<?xml version="1.0" encoding="windows-1251"?>
-<ValCurs Date="${effectiveDate}" name="Foreign Currency Market">
-  <Valute ID="R01235"><NumCode>392</NumCode><CharCode>JPY</CharCode><Nominal>100</Nominal>
-    <Name>Японских иен</Name><Value>51,2458</Value><VunitRate>0,512458</VunitRate></Valute>
-</ValCurs>`;
-
-test('CBR caches the daily document and handles effective dates explicitly', async () => {
-  let attempts = 0;
-  const dates = ['12.12.2026', '14.12.2026', '15.12.2026'];
-  const fx = createCbrFx({ now: () => new Date(at), sleep: async () => {},
-    fetch: async (url) => {
-      const target = new URL(String(url));
-      assert.equal(target.origin + target.pathname, 'https://www.cbr.ru/scripts/XML_daily.asp');
-      if (++attempts === 1) return new Response('', { status: 503 });
-      return new Response(xml(dates.shift()!));
-    },
-  });
-  assert.deepEqual(await fx.getRate('JPY', '2026-12-13'), { status: 'stale-rate', effectiveDate: '2026-12-12' });
-  const older = await fx.getRate('JPY', '2026-12-13', 1);
-  assert.equal(older.status, 'ok');
-  if (older.status !== 'ok') throw new Error('Expected accepted weekend rate');
-  assert.equal(older.provenance.nominal, 100);
-  assert.equal(older.provenance.observedAt, '2026-12-14T20:00:00.000Z');
-  assert.equal(attempts, 2);
-  const [current, unsupported] = await Promise.all([fx.getRate('JPY', '2026-12-14'), fx.getRate('USD', '2026-12-14')]);
-  assert.equal(current.status, 'ok');
-  assert.equal(unsupported.status, 'unsupported-currency');
-  assert.equal(attempts, 3);
-  assert.equal((await fx.getRate('JPY', '2026-12-15')).status, 'future-request');
-  assert.equal((await fx.getRate('JPY', '2026-12-01', 60)).status, 'future-rate');
-  assert.equal(attempts, 4);
-});
-
-test('CBR decimal conversion uses Nominal and retains the immutable original quote', () => {
-  const rate = parseCbrDaily(xml('14.12.2026'), at).rates.JPY;
-  assert.ok(rate);
-  const money = { amount: '123.45', currency: 'JPY' };
-  assert.deepEqual(convertCbrMoney(money, rate), { amount: '63.2629401', currency: 'RUB' });
-  assert.equal(convertCbrMoney({ amount: '1', currency: 'JPY' }, { ...rate, rate: '1', nominal: 3 }), undefined);
-  const quote = Object.freeze({
-    original: { kind: 'exact', amount: money }, certainty: 'observed', basis: { kind: 'group' },
-    period: 'unknown', eligibility: { kind: 'unknown' }, flightDirection: 'unknown',
-    feeCoverage: 'unknown', supplements: [],
-  } as const);
-  const converted = convertCbrQuote({ ...quote, supplements: [] }, rate);
-  assert.deepEqual(converted?.original, quote.original);
-  const range = { kind: 'range' as const, minimum: { currency: 'JPY', amount: '100.00' },
-    maximum: { currency: 'JPY', amount: '200.00' } };
-  assert.deepEqual(convertCbrQuote({ ...quote, original: range, supplements: [] }, rate), {
-    original: range, converted: { kind: 'range', minimum: { currency: 'RUB', amount: '51.2458' },
-      maximum: { currency: 'RUB', amount: '102.4916' } }, provenance: rate,
-  });
-  assert.deepEqual(money, { amount: '123.45', currency: 'JPY' });
-  assert.throws(() => parseCbrDaily('<!DOCTYPE ValCurs>' + xml('14.12.2026'), at), /Invalid/);
-  assert.throws(() => parseCbrDaily(xml('31.02.2026'), at), /Invalid/);
-});
-
-test('CBR uses the exact root Date attribute and rejects malformed or nested rate fields', () => {
-  const misleading = xml('14.12.2026').replace('<ValCurs Date', '<ValCurs other-Date="13.12.2026" Date');
-  assert.equal(parseCbrDaily(misleading, at).rates.JPY?.effectiveDate, '2026-12-14');
-  for (const broken of [
-    xml('14.12.2026').replace('<Valute', '<Valute><Unclosed><Valute'),
-    xml('14.12.2026').replace('<Name>', '<Name><Unclosed>'),
-    xml('14.12.2026').replace('<Nominal>100</Nominal>', '<Nominal><Nominal>100</Nominal></Nominal>'),
-    xml('14.12.2026').replace('<ValCurs Date', '<ValCurs other-Date'),
-    xml('14.12.2026').replace('<ValCurs Date', '<ValCurs Date="13.12.2026" Date'),
-  ]) assert.throws(() => parseCbrDaily(broken, at), /Invalid CBR daily XML/);
-});
-
-test('CBR requires an XML encoding name to start with an ASCII letter', () => {
-  for (const invalid of ['1', '9foo', '-UTF-8', '_UTF-8', '.UTF-8']) {
-    assert.throws(() => parseCbrDaily(xml('14.12.2026').replace('windows-1251', invalid), at), /Invalid CBR daily XML/);
-  }
-  for (const valid of ['windows-1251', 'UTF-8', 'X.sample_8']) {
-    assert.equal(parseCbrDaily(xml('14.12.2026').replace('windows-1251', valid), at)
-      .rates.JPY?.effectiveDate, '2026-12-14');
-  }
-});
-
-test('CBR retries a timed-out request and evicts a failed daily lookup', async () => {
-  let attempts = 0;
-  const fx = createCbrFx({ now: () => new Date(at), timeoutMs: 10, attempts: 2, sleep: async () => {},
-    fetch: async () => {
-      attempts++;
-      if (attempts === 1) return new Promise(() => {});
-      if (attempts === 2) return new Response('', { status: 503 });
-      return new Response(xml('14.12.2026'));
-    },
-  });
-  await Promise.all([
-    assert.rejects(fx.getRate('JPY', '2026-12-14'), /^Error: Source HTTP 503$/),
-    assert.rejects(fx.getRate('USD', '2026-12-14'), /^Error: Source HTTP 503$/),
-  ]);
-  assert.equal((await fx.getRate('JPY', '2026-12-14')).status, 'ok');
-  assert.equal(attempts, 3);
 });

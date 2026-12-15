@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
-    "test:llm-live": "RUN_LLM_PARSER_TESTS=1 tsx --test src/parser/llmParser.live.test.ts",
+    "eval:whole-post": "tsx scripts/eval-whole-post.ts",
     "parse-post": "tsx src/cli/parsePost.ts",
     "lint": "eslint \"src/**/*.ts\"",
     "typecheck": "tsc --noEmit -p tsconfig.json",

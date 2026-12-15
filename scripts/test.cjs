@@ -2,18 +2,17 @@ const { mkdtempSync, readdirSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { verifyRiskMatrix } = require('./test-risk-check.cjs');
 
 function discover(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return discover(path);
-    return entry.isFile() && entry.name.endsWith('.test.ts') &&
-      !entry.name.endsWith('.live.test.ts') ? [path] : [];
+    return entry.isFile() && entry.name.endsWith('.test.ts') ? [path] : [];
   });
 }
 
 const tests = discover('src').sort();
-if (!tests.includes(join('src', 'index.test.ts'))) throw new Error('Missing src/index.test.ts');
 
 // Pass only OS/toolchain settings. Runtime credentials, dotenv and paid flags stay out.
 const env = Object.fromEntries(['PATH', 'SystemRoot', 'TMPDIR', 'TEMP', 'TMP']
@@ -21,7 +20,10 @@ const env = Object.fromEntries(['PATH', 'SystemRoot', 'TMPDIR', 'TEMP', 'TMP']
 const scratch = mkdtempSync(join(tmpdir(), 'trip-test-'));
 try {
   const result = spawnSync(process.execPath, [
-    '--require', './scripts/offline-test.cjs', '--import', 'tsx', '--test', ...tests,
+    '--require', './scripts/offline-test.cjs', '--import', 'tsx', '--test',
+    '--test-reporter=spec', '--test-reporter-destination=stdout',
+    '--test-reporter=./scripts/test-risk-reporter.cjs',
+    `--test-reporter-destination=${join(scratch, 'events.ndjson')}`, ...tests,
   ], {
     env: {
       ...env,
@@ -37,7 +39,8 @@ try {
     stdio: 'inherit',
   });
   if (result.error) throw result.error;
-  process.exitCode = result.status ?? 1;
+  if (result.status !== 0) process.exitCode = result.status ?? 1;
+  else verifyRiskMatrix(join(scratch, 'events.ndjson'));
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

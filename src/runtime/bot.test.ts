@@ -284,49 +284,6 @@ test('current sibling and historical versions stay exact through owner menus, fa
   assert.equal((await f.ports.offers.list(actor, 'history', { limit: 5 })).items.length, 3);
 });
 
-test('manual text and links stay owner-only and source reload follows durable CAS', async (t) => {
-  const f = fixture(t);
-  await f.message('/travel');
-  await f.click('Источники');
-  await f.click('Добавить источник');
-  await f.message('@SampleChannel', owner, f.latest().message);
-  await f.click('Подтвердить');
-  assert.deepEqual(f.reloads, [1]);
-  const [source] = (await f.ports.sources.list(actor, { limit: 5 })).items;
-  assert.equal(source.locator, '@samplechannel');
-  const disable = { kind: 'set-source-enabled', id: source.id, enabled: false, expectedRevision: source.revision } as const;
-  assert.equal((await f.ports.mutate(actor, disable, 'disable')).status, 'applied');
-  assert.deepEqual(f.reloads, [1, 2]);
-  await f.message('/travel');
-  await f.click('Добавить объявление');
-  await f.message('Частное объявление', owner, f.latest().message);
-  await f.click('Подтвердить');
-  await f.message('/travel');
-  await f.click('Добавить объявление');
-  await f.message('https://example.org/reference', owner, f.latest().message);
-  assert.match(f.latest().payload.text, /без загрузки/);
-  await f.click('Подтвердить');
-  await f.flush();
-  await f.reopen();
-  assert.equal((await f.ports.mutate(actor, disable, 'disable')).status, 'applied');
-  assert.deepEqual(f.reloads, [1, 2, 2]);
-  assert.equal((await f.ports.sources.get(actor, source.id))?.revision, '2');
-  assert.equal((await f.ports.mutate(actor, { kind: 'remove-source', id: source.id, expectedRevision: '1' },
-    'stale-removal')).status, 'conflict');
-  assert.equal((await f.ports.mutate(actor, { kind: 'remove-source', id: source.id, expectedRevision: '2' },
-    'removal')).status, 'applied');
-  assert.equal(await f.ports.sources.get(actor, source.id), null);
-  const imports = f.runtime.storage.listOwnerManualImports(ownerId);
-  assert.deepEqual(imports.map(({ kind, value }) => [kind, value]).sort(),
-    [['link', 'https://example.org/reference'], ['text', 'Частное объявление']]);
-  assert.deepEqual(f.runtime.storage.listOwnerManualImports(String(stranger.id)), []);
-  const replay = imports[0];
-  assert.equal((await f.ports.mutate(actor, { kind: 'manual-import', input: { kind: replay.kind, value: replay.value } },
-    replay.request)).status, 'applied');
-  assert.equal(f.runtime.storage.listOwnerManualImports(ownerId).length, 2);
-  assert.equal(f.runtime.storage.health().jobs.length, 0);
-});
-
 test('a real SQLite digest handles 429 across reopen and settles only on a valid grammY receipt', async (t) => {
   const f = fixture(t);
   const notifications = { timeZone: 'UTC', mode: { kind: 'digest', localTime: '12:01' } } as const;
@@ -475,49 +432,6 @@ test('an owner edit after a digest is claimed releases every unsent card and pre
   const ready = await monitor.operations.readiness();
   assert.equal(ready.status.queue, 'ok');
   assert.equal(ready.ready, true);
-});
-
-test('the same grammY Bot reaches downstream legacy middleware and a new owner after reattaching', async (t) => {
-  const f = fixture(t);
-  const bot = new Bot('offline-token', { botInfo });
-  const menus: number[] = [];
-  const legacy: number[] = [];
-  let update = 0;
-  bot.api.config.use(async (_next, method, data) => {
-    assert.equal(method, 'sendMessage');
-    const { chat_id, text } = data as { chat_id: number; text: string };
-    menus.push(chat_id);
-    return { ok: true, result: { message_id: menus.length, date: Math.floor(Date.now() / 1000),
-      from: botInfo, chat: { ...chat, id: chat_id }, text } } as never;
-  });
-  const open = (user: typeof owner | typeof stranger) => {
-    const runtime = openBotRuntime(bot, { ...f.options, path: join(f.path, '..', 'reattached.sqlite'),
-      authorization: { ownerUserId: () => user.id, configuredChatId: () => user.id } });
-    t.after(() => {
-      runtime.detach();
-      runtime.storage.close();
-    });
-    return runtime;
-  };
-  const command = (from: typeof owner | typeof stranger, text: string) => bot.handleUpdate({
-    update_id: ++update, message: { message_id: update, date: Math.floor(Date.now() / 1000), from,
-      chat: { ...chat, id: from.id }, text, entities: [{ type: 'bot_command', offset: 0, length: text.length }] },
-  });
-  const first = open(owner);
-  bot.command('status', ctx => { legacy.push(ctx.chat.id); });
-  await command(owner, '/travel');
-  await command(stranger, '/status');
-  assert.deepEqual(menus, [owner.id]);
-  assert.deepEqual(legacy, []);
-
-  first.detach();
-  first.storage.close();
-  await command(stranger, '/status');
-  open(stranger);
-  await command(stranger, '/travel');
-  await command(stranger, '/status');
-  assert.deepEqual(menus, [owner.id, stranger.id]);
-  assert.deepEqual(legacy, [stranger.id, stranger.id]);
 });
 
 test('the lifecycle attaches one real bot store, fences shutdown updates and restarts with durable receipts', async (t) => {

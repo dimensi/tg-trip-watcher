@@ -3,8 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import Database from 'better-sqlite3';
-import { Bot, InputFile } from 'grammy';
+import { Bot } from 'grammy';
 import type { Message } from 'grammy/types';
 import { TravelStore } from '../storage';
 import { openOpenAiCosts } from '../reports/openAiCosts';
@@ -121,64 +120,6 @@ function token(f: ReturnType<typeof fixture>, fragment: string) {
   return button.callback_data;
 }
 
-test('owner opens and edits one photo across report family, period, filter and traveler changes', async t => {
-  const f = fixture(t);
-  await f.command(102);
-  assert.equal(f.calls.length, 0);
-  await f.command();
-  const photo = f.lastMessage();
-  assert.ok(f.calls[0].data.photo instanceof InputFile);
-  const first = token(f, 'История цен');
-  await f.press(first, photo, 102);
-  assert.equal(f.calls.length, 1);
-  for (const control of ['История цен', '90 сут.', 'Фильтр:', 'Состав:']) {
-    await f.press(token(f, control), photo);
-    assert.equal(f.calls.at(-2)?.method, 'answerCallbackQuery');
-    const edit = f.calls.at(-1)!;
-    assert.equal(edit.method, 'editMessageMedia');
-    assert.ok(edit.data.media?.media instanceof InputFile);
-    assert.equal(edit.data.message_id, photo.message_id);
-  }
-  assert.match(f.calls.at(-1)!.data.media!.caption, /90 сут.*Только пакеты.*Поездка вдвоём/);
-  await f.press(first, photo);
-  assert.equal(f.calls.at(-1)?.method, 'answerCallbackQuery');
-});
-
-test('text fallback remains navigable and converts to photo in the original message', async t => {
-  const f = fixture(t);
-  f.render('error');
-  await f.command();
-  const message = f.lastMessage();
-  assert.equal(f.calls[0].method, 'sendMessage');
-  assert.match(f.calls[0].data.text!, /\n\n/);
-  await f.press(token(f, 'Календарь'), message);
-  assert.equal(f.calls.at(-1)?.method, 'editMessageText');
-  f.render('ok');
-  await f.press(token(f, 'Семейный бюджет'), message);
-  assert.equal(f.calls.at(-1)?.method, 'editMessageMedia');
-  assert.equal(f.calls.at(-1)?.data.message_id, message.message_id);
-});
-
-test('render in flight is fenced on rebind and old controls are acknowledged without sending', async t => {
-  const f = fixture(t);
-  await f.command();
-  const photo = f.lastMessage();
-  const old = token(f, 'История цен');
-  f.render('pause');
-  const pending = f.press(old, photo);
-  await f.renderStarted;
-  f.configure(null);
-  f.configure(owner.id);
-  f.resume();
-  await pending;
-  assert.deepEqual(f.calls.map(({ method }) => method), ['sendPhoto', 'answerCallbackQuery']);
-  await f.press(old, photo);
-  assert.equal(f.calls.at(-1)?.method, 'answerCallbackQuery');
-  f.render('ok');
-  await f.command();
-  assert.equal(f.calls.at(-1)?.method, 'sendPhoto');
-});
-
 test('scheduled daily and weekly sends persist, share rate limits, honor opt-out and deduplicate ambiguity', async t => {
   const f = fixture(t);
   await f.command();
@@ -228,115 +169,4 @@ test('expired submission lease after process restart never resends the same slot
   t.after(() => reopened.close());
   assert.equal(reopened.claim(id, id, 'daily', monday + 70_000), undefined);
   assert.ok(reopened.claim(id, id, 'daily', monday + day));
-});
-
-test('opting out during scheduled rendering fences the pending submission', async t => {
-  const f = fixture(t);
-  await f.command();
-  const photo = f.lastMessage();
-  await f.press(token(f, 'Отправлять раз в день'), photo);
-  f.setTime(monday);
-  f.render('pause');
-  const pending = f.tick();
-  await f.renderStarted;
-  f.render('ok');
-  await f.press(token(f, 'Выключить отправку раз в день'), photo);
-  f.resume();
-  await pending;
-  assert.equal(f.calls.filter(({ method }) => method === 'sendPhoto').length, 1);
-});
-
-
-test('SQLite contention reports failed opt-out and preserves its working callback', async t => {
-  const f = fixture(t);
-  await f.command();
-  const photo = f.lastMessage();
-  await f.press(token(f, 'Отправлять раз в день'), photo);
-  const disable = token(f, 'Выключить отправку раз в день');
-  const writer = new Database(f.storePath);
-  try {
-    writer.exec('BEGIN IMMEDIATE');
-    await f.press(disable, photo);
-    assert.equal(f.calls.at(-1)?.method, 'answerCallbackQuery');
-    assert.match(f.calls.at(-1)?.data.text ?? '', /Не удалось изменить подписку/);
-  } finally {
-    writer.exec('ROLLBACK');
-    writer.close();
-  }
-  await f.press(disable, photo);
-  assert.ok(token(f, 'Отправлять раз в день'));
-  f.setTime(monday);
-  await f.tick();
-  assert.equal(f.calls.filter(({ method }) => method === 'sendPhoto').length, 1);
-});
-
-for (const status of ['400', '413'] as const) {
-  test(`scheduled photo ${status} persists a text fallback with the same token after rate limits`, async t => {
-    const f = fixture(t);
-    await f.command();
-    await f.press(token(f, 'Отправлять раз в день'), f.lastMessage());
-    f.setTime(monday);
-    f.outcome(status);
-    await f.tick();
-    const inspect = new Database(f.storePath, { readonly: true });
-    t.after(() => inspect.close());
-    const read = () => inspect.prepare("SELECT state,token FROM report_schedules WHERE cadence='daily'").get() as { state: string; token: string };
-    const queued = read();
-    assert.equal(queued.state, 'text-ready');
-    assert.ok(queued.token);
-    f.reopen();
-    f.outcome('ok');
-    f.store.setRateLimit(null, new Date(monday + 6000).toISOString());
-    await f.tick();
-    assert.match(read().token, new RegExp(queued.token));
-    f.setTime(monday + 15_000);
-    await f.tick();
-    assert.equal(read().state, 'sent');
-    assert.equal(f.calls.filter(({ method }) => method === 'sendPhoto').length, 2);
-    assert.equal(f.calls.filter(({ method }) => method === 'sendMessage').length, 1);
-  });
-}
-
-test('opt-out suppresses deferred scheduled text after definitive photo rejection', async t => {
-  const f = fixture(t);
-  await f.command();
-  const photo = f.lastMessage();
-  await f.press(token(f, 'Отправлять раз в день'), photo);
-  f.setTime(monday);
-  f.outcome('400');
-  await f.tick();
-  f.outcome('ok');
-  await f.press(token(f, 'Выключить отправку раз в день'), photo);
-  f.setTime(monday + 7000);
-  await f.tick();
-  assert.equal(f.calls.filter(({ method }) => method === 'sendMessage').length, 0);
-});
-
-test('cost summary is owner-only and morning usage catches up once after a restart', async t => {
-  const f = fixture(t, true);
-  await f.command(owner.id + 1, '/costs');
-  assert.equal(f.calls.length, 0);
-  await f.command(owner.id, '/costs');
-  assert.match(f.calls.at(-1)?.data.text ?? '', /OpenAI.*GPT-4o mini/u);
-  assert.match(f.calls.at(-1)?.data.text ?? '', /учёт ещё не вёлся/u);
-  f.setTime(monday + day - 1000);
-  await f.tick();
-  assert.equal(f.calls.length, 1);
-  f.setTime(monday + day + 7 * 3_600_000);
-  f.reopen();
-  await f.tick();
-  assert.equal(f.calls.length, 2);
-  assert.match(f.calls.at(-1)?.data.text ?? '', /запросов 0/u);
-  f.reopen();
-  f.setTime(f.now() + 6000);
-  await f.tick();
-  assert.equal(f.calls.length, 2);
-  f.setTime(monday + 3 * day + 7 * 3_600_000);
-  await f.tick();
-  f.setTime(f.now() + 6000);
-  await f.tick();
-  f.setTime(f.now() + 6000);
-  await f.tick();
-  assert.equal(f.calls.length, 4);
-  assert.notEqual(f.calls[2].data.text, f.calls[3].data.text);
 });

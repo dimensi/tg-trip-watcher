@@ -5,10 +5,12 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { ChatCompletion } from 'openai/resources/chat/completions';
 import type { BotUxPorts } from '../bot/ux';
 import { TravelStore } from '../storage';
 import { createSQLiteBotPorts } from './botPorts';
 import { createMiniApp, verifyMiniAppData } from './miniApp';
+import { openSearchAi } from './searchAi';
 
 const token = 'offline-fixture-token';
 const owner = 100;
@@ -44,18 +46,27 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   const authorization = {ownerUserId:()=>owner,configuredChatId:()=>configured};
   const local = {diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]})};
   const sqlite = createSQLiteBotPorts(storage,authorization,local);
+  const searchAi = openSearchAi(':memory:',async () => ({
+    choices:[{finish_reason:'stop',message:{content:JSON.stringify({
+      destinations:['TH'],origins:['MOW'],year:null,minNights:12,maxNights:16,directPreferred:true,
+      parties:[{adults:2,children:1,rooms:1}],
+    })}}],
+  }) as ChatCompletion);
   const ports: BotUxPorts = {
     authorization,
     profiles:sqlite.profiles,
     sources:{list:async()=>({items:[]}),get:async()=>null},
     offers:{list:async()=>({items:[]}),get:async()=>null,compare:async()=>'',explain:async()=>'',render:card=>card},
     diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]}),
-    mutate:async()=>{ mutations++;return {status:'applied'}; },
+    mutate:async(actor,change,key)=>{
+      if (change.kind === 'save-profile') return sqlite.mutate(actor,change,key);
+      mutations++;return {status:'applied'};
+    },
   };
   const app = createMiniApp({url:origin,port:3000,menu:false},
-    {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',report:()=>''});
+    {ports,token,clock,searchAi,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',report:()=>''});
   await new Promise<void>((resolve,reject) => app.server.once('error',reject).listen(socketPath,resolve));
-  t.after(async()=>{await app.close();storage.close();rmSync(dir,{force:true,recursive:true});});
+  t.after(async()=>{await app.close();await searchAi.close();storage.close();rmSync(dir,{force:true,recursive:true});});
   function send(path:string, data?:string, payload?:unknown, requestOrigin=origin) {
     return new Promise<{status?:number;cache?:string;body:string}>((resolve,reject) => {
       const req = request({socketPath, path, method:payload?'POST':'GET',
@@ -99,6 +110,23 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   configured=owner+1;
   assert.equal((await send('/api/home',sign(owner))).status,401);
   configured=owner;
+  const draft = {kind:'draft',text:'Таиланд для двоих с ребёнком'};
+  assert.equal((await send('/api/action',sign(owner+1),draft)).status,401);
+  const drafted = await send('/api/action',sign(owner),draft);
+  assert.equal(drafted.status,200);
+  assert.deepEqual(JSON.parse(drafted.body).choices[0].draft.pendingParty,{adults:2,children:1});
+
+  const update = {kind:'save-profile',requestId:randomUUID(),expectedRevision:mixed.profiles[0].revision,
+    value:{name:'Семья',enabled:true,instantExceptionalDeals:false,profile:{...profile,
+      travelers:[...profile.travelers,{id:'second-adult',role:'adult',age:{kind:'unknown'}},
+        {id:'child',role:'child',age:{kind:'age',years:7,asOf:'2026-12-15'}}],
+      rooms:[{id:'1',travelerIds:['adult','second-adult','child']}],
+    }}};
+  assert.equal((await send('/api/action',sign(owner),update)).status,200);
+  const edited = JSON.parse((await send('/api/home',sign(owner))).body).profiles[0];
+  assert.deepEqual(edited.profile.travelers,update.value.profile.travelers);
+  assert.deepEqual(edited.profile.rooms,update.value.profile.rooms);
+
   const change = {kind:'offer-disposition',disposition:'favorite',id:'sample',requestId:randomUUID()};
   assert.equal((await send('/api/action',sign(owner),change,'https://elsewhere.invalid')).status,403);
   assert.equal((await send('/api/action',sign(owner),change)).status,200);

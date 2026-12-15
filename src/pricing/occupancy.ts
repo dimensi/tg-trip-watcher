@@ -106,7 +106,7 @@ function latestBirth(asOf: string, age: number, feb28: boolean): number {
 
 /** Returns the full calendar-year interval, including both common leap-day conventions. */
 export function ageIntervalAt(age: TravelerAge, at: string): AgeInterval | undefined {
-  if (!date.safeParse(at).success || (age.kind === 'dob' ? !date.safeParse(age.dateOfBirth).success
+  if (age.kind === 'unknown' || !date.safeParse(at).success || (age.kind === 'dob' ? !date.safeParse(age.dateOfBirth).success
     : !date.safeParse(age.asOf).success || !Number.isSafeInteger(age.years) || age.years < 0 || age.years > 130)) return;
   const ages: number[] = [];
   for (const feb28 of [false, true]) {

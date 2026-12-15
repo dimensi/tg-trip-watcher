@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { ChatCompletion, ChatCompletionCreateParamsNonStreaming } from 'openai/resources/chat/completions';
 import { normalizeStage1Geo, stage1GeoAliases, stage1ForeignDestinations } from '../parser/stage1Vocabulary';
-import { newProfile, type ProfileDraft } from '../bot/ux/profile';
+import { newProfile, searchName, type ProfileDraft } from '../bot/ux/profile';
 import type { SearchProfile } from '../domain';
 import type { OpenAiCosts } from '../reports/openAiCosts';
 
@@ -52,7 +52,7 @@ export function searchDraftChoice(input: string, result: z.infer<typeof draftSha
   return result.parties.slice(0, 3).filter(party => party.adults >= 1 && party.adults <= 12 && party.children >= 0
     && party.children <= 8 && party.rooms >= 1 && party.rooms <= party.adults).map(party => {
     const draft = newProfile();
-    return { draft: { ...draft, value: { ...draft.value, name: 'Поиск поездки', profile: { ...draft.value.profile,
+    return { draft: { ...draft, value: { ...draft.value, name: searchName(destinationIds), profile: { ...draft.value.profile,
       hard: { originIds: originIds.length ? originIds : undefined, destinationIds: destinationIds.length ? destinationIds : undefined,
         departureDates: dates, nights },
       preferred: result.directPreferred ? { maxFlightStops: 0 } : {},

@@ -27,15 +27,18 @@ const criteria = z.strictObject({
   totalBudget: MoneySchema.optional(),
 });
 
+// An adult whose age the owner has not stated carries no substitute age or birth date.
+// It has no age interval, so consumers that need one leave the result unresolved.
 const travelerAge = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('dob'), dateOfBirth: date }),
   z.strictObject({ kind: z.literal('age'), years: count.max(130), asOf: date }),
+  z.strictObject({ kind: z.literal('unknown') }),
 ]);
 const traveler = z.strictObject({
   id,
   role: z.enum(['adult', 'child']),
   age: travelerAge,
-});
+}).refine(({ role, age }) => role === 'adult' || age.kind !== 'unknown', 'A child requires an age or a birth date');
 
 const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
 const timeZone = id.refine((value) => {

@@ -54,5 +54,8 @@ Search keywords and their skipped-post counter are stored in
 `search-assistant.sqlite` in the existing data volume. Daily report schedules,
 profile settings, and the separate OpenAI usage ledger stay in the same
 backup boundary. Automatic keyword generation passes only recognized
-destination codes to the configured OpenAI model. Description-based drafts
-require owner consent before sending text to OpenAI.
+destination codes to the configured OpenAI model. When OpenAI is configured,
+the bound owner can request a draft directly from the bot or Mini App. The
+assistant sends the description after removing recognized birth-date details;
+the owner confirms the draft before anything is saved. This does not grant
+consent to send children's birth dates to TEZ.

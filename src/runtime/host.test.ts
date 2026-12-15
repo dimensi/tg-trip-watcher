@@ -171,7 +171,7 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   assert.equal(configured, owner.id);
   assert.match(sends.at(-1)!.message.text, /Активные поиски: 0/);
   await instance.press('Мои поиски');
-  assert.match(sends.at(-1)!.message.text, /Профилей пока нет/);
+  assert.match(sends.at(-1)!.message.text, /Поисков пока нет/);
   channels = ['@fixture_channel'];
   await instance.command('/reload');
   assert.deepEqual(resolutions, channels);

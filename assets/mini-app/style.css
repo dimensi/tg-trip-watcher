@@ -32,6 +32,8 @@ input[type=checkbox] { width: 1.25em; height: 1.25em; accent-color: var(--accent
 textarea { min-height: 90px; resize: vertical; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .columns { display: grid; gap: 8px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.people, .person { display: grid; gap: 10px; }
+.count { min-width: 7em; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .muted { color: var(--hint); }
 nav { background: var(--base); border-top: 1px solid var(--surface); position: fixed; inset: auto 0 0; display: flex; justify-content: center; gap: 4px; padding: 8px 6px calc(8px + env(safe-area-inset-bottom)); }

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { runStructuredLlm } from '../../domain/llm';
 import type { SearchProfile } from '../../domain/profile';
-import { geoAliases, newProfile, type ProfileDraft } from './profile';
+import { geoAliases, newProfile, searchName, type ProfileDraft } from './profile';
 import type { BotUxLlm, SearchIntentReservation } from './ports';
 
 const geoCodes = [...new Set(Object.values(geoAliases))];
@@ -321,7 +321,7 @@ export async function interpretSearch(text: string, llm?: BotUxLlm): Promise<{
   const draft = newProfile();
   const profile: SearchProfile = { ...draft.value.profile, hard: intent.hard, preferred: intent.preferred };
   const pendingParty = countParty(normalized);
-  const warnings = ['Проверьте черновик: свободный запрос распознаёт направления, ночи, прямой рейс и численность группы. Остальные условия задайте в редакторе.'];
+  const warnings = ['Из описания распознаны направление, ночи, прямой рейс и состав. Остальные условия можно добавить перед сохранением.'];
   if (uncertain || !cues.length || /\b[A-Z]{3}\b/u.test(text)) {
     warnings.push('Проверьте направления и вылет. Исключения и неоднозначные маршруты нужно уточнить в редакторе.');
   }
@@ -333,5 +333,5 @@ export async function interpretSearch(text: string, llm?: BotUxLlm): Promise<{
     warnings.push('Уточните продолжительность в поле «Ночи».');
   }
   if (!pendingParty && /взросл|дет|ребен/u.test(normalized)) warnings.push('Уточните состав путешественников.');
-  return { draft: { ...draft, value: { ...draft.value, name: 'Поиск поездки', profile }, pendingParty }, warnings };
+  return { draft: { ...draft, value: { ...draft.value, name: searchName(intent.hard.destinationIds), profile }, pendingParty }, warnings };
 }

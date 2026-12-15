@@ -5,7 +5,7 @@ import type { JsonConfig } from '../config';
 type RuntimeStatus = { authorized: boolean; watching: boolean };
 
 export const BOT_COMMANDS = [
-  { command: 'travel', description: 'Профили, источники и предложения' },
+  { command: 'travel', description: 'Поиски, источники и предложения' },
   { command: 'reports', description: 'Отчёты о поездках' },
   { command: 'costs', description: 'Расходы OpenAI' },
   { command: 'status', description: 'Состояние бота' },

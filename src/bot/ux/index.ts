@@ -8,14 +8,18 @@ import type {
   BotUxActor, BotUxMutation, BotUxPorts, ManualImport, OfferAction, OfferActionCallbacks, OfferCard,
   OfferDisposition, OfferView, Page, PageRequest,
 } from './ports';
+import type { SearchProfile } from '../../domain';
 import {
-  criteriaFields, describeProfile, editProfile, fieldHint, newProfile, profileFields, setProfileField, validateProfile,
-  AmbiguousTravelerError, type DraftField, type ProfileDraft,
+  ageText, ageToday, arrangeRooms, birthDate, criteriaFields, criterionField, describeProfile, editProfile, fieldHint,
+  FieldError, fillRooms, flightOnly, moveTraveler, needsRooms, newProfile, partyInputs, plural, profileFields, roomsText,
+  setProfileField, setRooms, travelerLabel, validateProfile, withParty,
+  type DraftField, type PartyInputs, type ProfileDraft, type ProfileField, type TravelerInput,
 } from './profile';
 
 export * from './ports';
 export * from './callbacks';
 export { SearchIntentSchema, isCanonicalSearchIntentInput } from './natural';
+export { searchSummary } from './profile';
 
 const screenLifetime = 20 * 60_000;
 const offerLifetime = 48 * 60 * 60_000;
@@ -30,6 +34,12 @@ type Action<C extends Context> = (ctx: C, actor: BotUxActor) => Promise<void>;
 type Button<C extends Context> = readonly [label: string, action: Action<C>];
 type Rows<C extends Context> = readonly (readonly Button<C>[])[];
 type TextAction<C extends Context> = (ctx: C, actor: BotUxActor, text: string) => Promise<void>;
+/** One guided step: it continues with the draft it receives. */
+type Step<C extends Context> = (ctx: C, actor: BotUxActor, draft: ProfileDraft) => Promise<void>;
+
+function rowsOf<C extends Context>(buttons: readonly Button<C>[], size: number): Button<C>[][] {
+  return Array.from({ length: Math.ceil(buttons.length / size) }, (_, index) => buttons.slice(size * index, size * (index + 1)));
+}
 
 interface Prompt<C extends Context> {
   readonly messageId: number;
@@ -47,6 +57,8 @@ interface Controls<C extends Context> {
   readonly actions: ReadonlyMap<string, Action<C>>;
   readonly origin: 'screen' | 'offer';
   messageId?: number;
+  /** Date of the original message when a screen replaced the keyboard pressed on it. */
+  messageDate?: number;
 }
 
 interface Session<C extends Context> {
@@ -222,6 +234,28 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     }
   }
 
+  /** Replaces the keyboard that was pressed, so steppers do not add a message on every tap. */
+  async function stepper(ctx: C, actor: BotUxActor, text: string, rows: Rows<C>): Promise<void> {
+    const pressed = ctx.update.callback_query?.message;
+    if (!authorized(actor)) return;
+    const session = sessions.get(actor.ownerUserId);
+    if (pressed && session?.screen?.messageId === pressed.message_id) {
+      const { keyboard, group } = controls(actor, rows, 'screen');
+      group.messageDate = pressed.date;
+      clear(session);
+      try {
+        await ctx.editMessageText(shortened(text, contentLimit), { ...telegramNoPreview, reply_markup: keyboard });
+        group.messageId = pressed.message_id;
+        session.screen = group;
+        return;
+      } catch {
+        // Telegram no longer accepts edits of this message; the step continues on a fresh one.
+        remove(group);
+      }
+    }
+    await screen(ctx, actor, text, rows);
+  }
+
   async function prompt(
     ctx: C, actor: BotUxActor, text: string, accept: TextAction<C>, cancel: Action<C> = menu,
     acceptCaption = false, plain = false,
@@ -237,7 +271,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
   }
 
   const menuButton: Button<C> = ['Меню', menu];
-  const profilesButton: Button<C> = ['К профилям', (ctx, actor) => profiles(ctx, actor)];
+  const profilesButton: Button<C> = ['К поискам', (ctx, actor) => profiles(ctx, actor)];
   const sourceButton: Button<C> = ['К источникам', (ctx, actor) => sources(ctx, actor)];
 
   async function menu(ctx: C, actor: BotUxActor): Promise<void> {
@@ -254,7 +288,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
       ],travel.webApp);
     }
     await screen(ctx, actor, 'Поиск поездок', [
-      [['Профили', (c, a) => profiles(c, a)], ['Поиск своими словами', naturalSearch]],
+      [['Создать поиск', createSearch], ['Мои поиски', profiles]],
       [['Источники', (c, a) => sources(c, a)], ['Добавить объявление', manualImport]],
       [['Предложения', offerMenu], ['Сравнение', compare]],
       ...(openReports ? [[['Отчёты', openReports] as Button<C>]] : []),
@@ -271,45 +305,203 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     ]);
   }
 
-  async function createSearch(ctx: C, actor: BotUxActor) {
-    const ai = travel?.searchAi;
-    await screen(ctx,actor,'Как создать поиск?',[
-      [['Ввести параметры вручную',(c,a) => editor(c,a,newProfile())]],
-      ...(ai ? [[['Описать своими словами', async (c,a) => screen(c,a,
-        'Чтобы подготовить черновик, OpenAI получит ваше описание. Не указывайте имена, контакты и другие личные сведения. Дату рождения можно внести вручную после черновика.',
-        [[['Согласен, продолжить',(next,who) => prompt(next,who,'Опишите маршрут, даты и состав поездки.',async (message, selected, text) => {
-          try {
-            const choices = await ai.draft(text);
-            if (!choices.length) return screen(message,selected,'Не удалось выделить параметры поиска.',[[['Повторить',createSearch]],[menuButton]]);
-            await screen(message,selected,'Выберите состав поездки. Затем можно изменить параметры.',choices.map(choice => {
-              const { adults, children } = choice.draft.pendingParty!;
-              return [[adults + ' взр., ' + children + ' дет., номеров: ' + choice.rooms,
-                (cc,aa) => draftTravelers(cc,aa,choice)]];
-            }));
-          } catch { await screen(message,selected,'Черновик сейчас недоступен.',[[['Повторить',createSearch]],[menuButton]]); }
-        },menu,false,true)]],[menuButton]])] as Button<C>]] : []),
-      [menuButton],
+  async function createSearch(ctx: C, actor: BotUxActor): Promise<void> {
+    await screen(ctx, actor, 'Как создать поиск?', [
+      [['Описать своими словами', describeSearch], ['Пошагово', (c, a) => wizard(c, a, newProfile())]], [menuButton],
     ]);
   }
 
-  async function draftTravelers(ctx: C, actor: BotUxActor, choice: SearchDraftChoice): Promise<void> {
-    const { adults, children } = choice.draft.pendingParty!;
-    await prompt(ctx,actor,'Введите возраст или дату рождения для ' + adults + ' взрослых и ' + children +
-      ' детей. Взрослых и детей разделите знаком |, значения разделяйте запятыми.' +
-      (choice.childDob ? ' Ранее указанная дата рождения первого ребёнка подставится при вводе «*».' : ''),
-    async (c,a,text) => {
-      try {
-        const roster = (choice.childDob ? text.replace('*',choice.childDob) : text)
-          .replace(/(?<![\d@-])\b\d{1,3}\b(?![\d@-])/g, years => years + '@' + new Date().toISOString().slice(0,10));
-        let next = setProfileField(choice.draft,'party',roster);
-        if (choice.rooms > 1) {
-          const assignments = next.value.profile.travelers.map((_, index) => String(index < adults
-            ? Math.floor(index * choice.rooms / adults) + 1 : 1));
-          next = setProfileField(next,'rooms',assignments.join(','));
+  async function describeSearch(ctx: C, actor: BotUxActor): Promise<void> {
+    const ai = travel?.searchAi;
+    await prompt(ctx, actor, 'Опишите поездку своими словами: куда, откуда, когда и кто едет.', async (c, a, text) => {
+      if (text.length > 1500) return screen(c, a, 'Сократите описание до 1500 символов.', [...again(), [menuButton]]);
+      if (!ai) {
+        const { draft, warnings } = await interpretSearch(text, ports.llm);
+        return travelers(c, a, draft, { done: (x, y, accepted) => profilePreview(x, y, accepted, warnings.join('\n')),
+          notice: warnings.join('\n') });
+      }
+      const choices = await ai.draft(text).catch(() => undefined);
+      if (choices === undefined) return screen(c, a, 'Черновик сейчас недоступен.', [...again(), [menuButton]]);
+      if (!choices.length) return screen(c, a, 'Не удалось выделить параметры поиска. Опишите другими словами или заполните поиск пошагово.', [...again(), [menuButton]]);
+      if (choices.length === 1) return described(c, a, choices[0]);
+      await screen(c, a, 'Кто едет? Возраст детей уточним на следующем шаге.', [
+        ...choices.map((choice): Button<C>[] => [[
+          peopleText(choice.draft.pendingParty!.adults, choice.draft.pendingParty!.children)
+            + ' · ' + choice.rooms + ' ' + plural(choice.rooms, ['номер', 'номера', 'номеров']),
+          (x, y) => described(x, y, choice),
+        ]]),
+        [menuButton],
+      ]);
+    }, menu, false, true);
+  }
+
+  const again = (): Rows<C> => [[['Описать ещё раз', describeSearch], ['Пошагово', (c, a) => wizard(c, a, newProfile())]]];
+
+  const peopleText = (adults: number, children: number) => [
+    adults + ' ' + plural(adults, ['взрослый', 'взрослых', 'взрослых']),
+    ...(children ? [children + ' ' + plural(children, ['ребёнок', 'ребёнка', 'детей'])] : []),
+  ].join(', ');
+
+  function described(ctx: C, actor: BotUxActor, { draft, rooms, childDob }: SearchDraftChoice): Promise<void> {
+    const inputs = partyInputs(draft);
+    // A birth date written as such in the description stays on the server and seeds the first child.
+    const age = childDob && birthDate(draft.value.profile, childDob);
+    return travelers(ctx, actor, draft, { rooms, done: profilePreview }, age ? { ...inputs,
+      children: inputs.children.map((child, index) => index ? child : { ...child, age }) } : inputs);
+  }
+
+  // Пошагово: a name, a clear destination, the route and dates, then the party and rooms on buttons.
+  function wizard(ctx: C, actor: BotUxActor, draft: ProfileDraft): Promise<void> {
+    return editField(ctx, actor, draft, 'name', {
+      question: 'Как назвать поиск? Например: «Таиланд всей семьёй».', next: wizardDestination,
+    });
+  }
+
+  function wizardDestination(ctx: C, actor: BotUxActor, draft: ProfileDraft): Promise<void> {
+    return editField(ctx, actor, draft, criterionField('destinationIds'), {
+      question: 'Куда хотите поехать? Напишите страну или город: например, «Таиланд», «Турция» или «Пхукет». '
+        + 'Можно несколько через запятую. «-» — подходит любое направление.',
+      next: wizardOrigin,
+    });
+  }
+
+  function wizardOrigin(ctx: C, actor: BotUxActor, draft: ProfileDraft): Promise<void> {
+    return editField(ctx, actor, draft, criterionField('originIds'), {
+      question: 'Откуда вылетать? Например, «Москва» или «Питер». Можно несколько через запятую. «-» — не важно.',
+      next: wizardDates,
+    });
+  }
+
+  function wizardDates(ctx: C, actor: BotUxActor, draft: ProfileDraft): Promise<void> {
+    return editField(ctx, actor, draft, criterionField('departureDates'), {
+      question: 'Когда хотите вылететь? Например: «15 марта 2027», «с 10 по 22 марта 2027» или «апрель 2027». '
+        + '«-» — даты пока не важны.',
+      next: wizardNights,
+    });
+  }
+
+  function wizardNights(ctx: C, actor: BotUxActor, draft: ProfileDraft): Promise<void> {
+    return editField(ctx, actor, draft, criterionField('nights'), {
+      question: 'На сколько ночей? Например: «7», «10–14» или «две недели». «-» — не важно.', next: wizardTravelers,
+    });
+  }
+
+  function wizardTravelers(ctx: C, actor: BotUxActor, draft: ProfileDraft): Promise<void> {
+    return travelers(ctx, actor, draft, { chooseRooms: true, done: profilePreview, back: wizardNights });
+  }
+
+  interface PartyFlow {
+    /** Continues with the accepted travelers and rooms. */
+    readonly done: Step<C>;
+    /** Asks for the room count even when every traveler already has a room. */
+    readonly chooseRooms?: boolean;
+    /** Room count proposed by a description draft. */
+    readonly rooms?: number;
+    readonly notice?: string;
+    readonly back?: Step<C>;
+  }
+
+  const ageRows = [[0, 1, 2, 3, 4, 5], [6, 7, 8, 9, 10, 11], [12, 13, 14, 15, 16, 17]];
+
+  function partyList({ adults, children }: PartyInputs): string {
+    return [
+      'Взрослых: ' + adults.length,
+      'Детей: ' + children.length,
+      ...children.map(({ age }, index) => 'Ребёнок ' + (index + 1) + ': ' + (age ? ageText(age) : 'возраст не выбран')),
+    ].join('\n');
+  }
+
+  async function travelers(ctx: C, actor: BotUxActor, draft: ProfileDraft, flow: PartyFlow,
+    inputs = partyInputs(draft), focus?: number): Promise<void> {
+    const { adults, children } = inputs;
+    const missingChild = children.findIndex(({ age }) => age === undefined);
+    const asked = focus ?? (missingChild === -1 ? undefined : missingChild);
+    const show = (next: PartyInputs = inputs, picked?: number, notice = flow.notice) =>
+      travelers(ctx, actor, draft, { ...flow, notice }, next, picked);
+    const rescale = (role: 'adults' | 'children', delta: 1 | -1): PartyInputs => {
+      const size = Math.min(role === 'adults' ? 12 : 8, Math.max(role === 'adults' ? 1 : 0, inputs[role].length + delta));
+      return { ...inputs, [role]: Array.from({ length: size }, (_, index): TravelerInput => inputs[role][index] ?? {}) };
+    };
+    const rows: Button<C>[][] = [
+      [['Взрослых: ' + adults.length, () => show()], ['−', () => show(rescale('adults', -1))], ['+', () => show(rescale('adults', 1))]],
+      [['Детей: ' + children.length, () => show()], ['−', (c, a) => children.length <= 1 ? show(rescale('children', -1))
+        : stepper(c, a, 'Кто из детей не едет?', [
+          ...children.map(({ age, id }, index): Button<C>[] => [[
+            'Ребёнок ' + (index + 1) + (age ? ': ' + ageText(age) : '') + (id ? ' · ' + id : ''),
+            () => show({ ...inputs, children: children.filter((_, at) => at !== index) }),
+          ]]),
+          [['Назад', () => show()]],
+        ])], ['+', () => show(rescale('children', 1))]],
+    ];
+    if (asked !== undefined) {
+      for (const ages of ageRows) rows.push(ages.map((age): Button<C> => [String(age), () => show({ ...inputs,
+        children: children.map((child, index) => index === asked ? { ...child, age: { kind: 'age', years: age, asOf: ageToday(draft.value.profile) } } : child),
+      })]));
+      rows.push([['Дата рождения ребёнка ' + (asked + 1), (c, a) => childBirth(c, a, draft, flow, inputs, asked)]]);
+    }
+    rows.push(...rowsOf(children.flatMap(({ age }, index): Button<C>[] => age === undefined || index === asked ? []
+      : [['Ребёнок ' + (index + 1) + ': ' + ageText(age), () => show(inputs, index)]]), 2));
+    rows.push([
+      ['Дальше ⌄', async (c, a) => {
+        const missing = children.findIndex(({ age }) => age === undefined);
+        if (missing !== -1) return show(inputs, missing, 'Выберите возраст ребёнка ' + (missing + 1) + '.');
+        let accepted: ProfileDraft;
+        try { accepted = withParty(draft, adults, children); }
+        catch (error) {
+          return show(inputs, undefined, error instanceof FieldError ? error.message : 'Не удалось принять состав. Проверьте возраст и даты рождения.');
         }
-        await editor(c,a,next);
-      } catch { await draftTravelers(c,a,choice); }
-    },menu,false,true);
+        if (flow.chooseRooms || flow.rooms !== undefined) return rooms(c, a, accepted, flow);
+        const filled = fillRooms(accepted);
+        if (!draft.value.profile.travelers.length && adults.length > 2) return rooms(c, a, filled, flow);
+        return flow.done(c, a, filled);
+      }],
+      ...(flow.back ? [['Назад', (c: C, a: BotUxActor) => flow.back!(c, a, draft)] as Button<C>] : []),
+      ['Отмена', menuButton[1]],
+    ]);
+    await stepper(ctx, actor, (flow.notice ? flow.notice + '\n\n' : '') + 'Кто едет?\n' + partyList(inputs)
+      + (asked === undefined ? '' : '\n\nСколько лет ребёнку ' + (asked + 1) + '? Можно указать точную дату рождения.'), rows);
+  }
+
+  async function childBirth(ctx: C, actor: BotUxActor, draft: ProfileDraft, flow: PartyFlow, inputs: PartyInputs,
+    index: number, retry?: string): Promise<void> {
+    await prompt(ctx, actor, (retry ? retry + '\n\n' : '') + 'Отправьте дату рождения ребёнка ' + (index + 1)
+      + ': например, 2018-08-12 или 12.08.2018.', async (c, a, value) => {
+      const age = birthDate(draft.value.profile, value);
+      if (!age) return childBirth(c, a, draft, flow, inputs, index,
+        'Не удалось принять дату рождения. Это должна быть настоящая дата не позже даты вылета.');
+      return travelers(c, a, draft, flow, { ...inputs, children: inputs.children.map((child, at) => at === index ? { ...child, age } : child) });
+    }, (c, a) => travelers(c, a, draft, flow, inputs));
+  }
+
+  async function rooms(ctx: C, actor: BotUxActor, draft: ProfileDraft, flow: PartyFlow, picked?: number,
+    assignment?: SearchProfile['rooms'], notice?: string): Promise<void> {
+    const { travelers: people, rooms: current } = draft.value.profile;
+    const adults = people.filter(({ role }) => role === 'adult').length;
+    const count = picked ?? (flow.rooms === undefined
+      ? current.length || (flightOnly(draft.value.profile) ? 0 : 1)
+      : Math.min(adults, flow.rooms));
+    const split = assignment ?? (picked === undefined && flow.rooms === undefined && current.length === count && !needsRooms(draft.value.profile)
+      ? current : arrangeRooms(people, count));
+    const show = (nextCount = count, next = split, text = notice) => rooms(ctx, actor, draft, flow, nextCount, next, text);
+    const counts = Array.from({ length: Math.max(adults, count) }, (_, index): Button<C> =>
+      [index + 1 === count ? '● ' + (index + 1) : String(index + 1), () => show(index + 1, index + 1 === count ? split : arrangeRooms(people, index + 1))]);
+    const rows: Button<C>[][] = [
+      ...rowsOf(counts, 4),
+      ...(flightOnly(draft.value.profile) ? [[['Без номеров', async (c, a) => flow.done(c, a, setRooms(draft, []))]] as Button<C>[]] : []),
+      ...rowsOf(people.flatMap((person): Button<C>[] => {
+        const moved = moveTraveler(split, person.id);
+        const room = moved?.findIndex(({ travelerIds }) => travelerIds.includes(person.id)) ?? -1;
+        return moved && room !== -1 ? [[travelerLabel(person, people) + ' → в номер ' + (room + 1), () => show(count, moved)]] : [];
+      }), 2),
+      [['Дальше ⌄', async (c, a) => {
+        try { return await flow.done(c, a, setRooms(draft, split)); }
+        catch (error) {
+          return show(count, split, error instanceof FieldError ? error.message : 'Не удалось распределить по номерам.');
+        }
+      }], ['Назад', (c, a) => travelers(c, a, draft, flow)], ['Отмена', menuButton[1]]],
+    ];
+    await stepper(ctx, actor, (notice ? notice + '\n\n' : '') + 'Сколько номеров нужно?\nНомеров: ' + count + '\n'
+      + roomsText(people, split) + '\n\nЧтобы перенести человека в другой номер, нажмите на него.', rows);
   }
 
   function navigation<T>(page: Page<T>, request: PageRequest, load: (cursor?: string) => Action<C>): Rows<C> {
@@ -323,18 +515,22 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
 
   async function confirmation(
     ctx: C, actor: BotUxActor, description: string, mutation: BotUxMutation, back: Action<C>,
+    more: Rows<C> = [], saved = 'Готово.',
   ): Promise<void> {
     const requestId = randomUUID();
     const change = structuredClone(mutation);
+    const search = travel && change.kind === 'save-profile';
+    const label = !search ? 'Подтвердить' : change.value.enabled ? 'Подтвердить и начать поиск' : 'Сохранить поиск';
     await screen(ctx, actor, description, [
-      [[travel && mutation.kind === 'save-profile' ? 'Подтвердить и начать поиск' : 'Подтвердить', async (c, a) => {
+      [[label, async (c, a) => {
         if (!authorized(a)) return;
         const result = await ports.mutate(a, change, requestId);
-        const status = result.status === 'applied' ? (result.message ? shortened(result.message, 1200) : 'Готово.')
+        const status = result.status === 'applied' ? (result.message ? shortened(result.message, 1200) : saved)
           : result.status === 'conflict' ? 'Данные изменились. Откройте список и повторите действие.'
             : 'Действие отклонено.';
-        await screen(c, a, status, [[menuButton]]);
+        await screen(c, a, status, change.kind === 'save-profile' ? [[profilesButton], [menuButton]] : [[menuButton]]);
       }], ['Отмена', back]],
+      ...more,
     ]);
   }
 
@@ -344,16 +540,16 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const rows: Rows<C> = page.items.slice(0, pageLimit).map(({ enabled, name, profile: { id } }) => [[
       (enabled ? '● ' : '○ ') + name, (c, a) => profileDetails(c, a, id),
     ]]);
-    const title = page.items.length ? 'Профили поиска' : 'Профилей пока нет.';
+    const title = page.items.length ? 'Мои поиски' : 'Поисков пока нет.';
     await screen(ctx, actor, title, [
       ...rows, ...navigation(page, request, (next) => (c, a) => profiles(c, a, next)),
-      [['Создать профиль', (c, a) => editField(c, a, newProfile(), 'name')]], [menuButton],
+      [['Создать поиск', createSearch]], [menuButton],
     ]);
   }
 
   async function profileDetails(ctx: C, actor: BotUxActor, id: string): Promise<void> {
     const saved = await ports.profiles.get(actor, id);
-    if (!saved) return screen(ctx, actor, 'Профиль уже недоступен.', [[profilesButton, menuButton]]);
+    if (!saved) return screen(ctx, actor, 'Поиск уже недоступен.', [[profilesButton, menuButton]]);
     const draft = editProfile(saved, false);
     await screen(ctx, actor, shortened(describeProfile(draft), 6500), [
       [[travel ? 'Изменить параметры' : 'Изменить', (c, a) => editor(c, a, draft)], ['Копировать', (c, a) => editor(c, a, editProfile(saved, true))]],
@@ -385,21 +581,22 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
   }
 
   async function editor(ctx: C, actor: BotUxActor, draft: ProfileDraft, notice?: string): Promise<void> {
-    const ready = Boolean(draft.value.profile.travelers.length) && !draft.pendingParty;
-    const text = (notice ? notice + '\n\n' : '') + 'Черновик профиля\n\n' + shortened(describeProfile(draft), 7000)
-      + (ready ? '' : '\n\nСледующий шаг — укажите возраст на дату поездки или дату рождения каждого путешественника.');
-    const field = (key: keyof typeof profileFields): Button<C> => [profileFields[key].label, (c, a) => editField(c, a, draft, key)];
-    await screen(ctx, actor, text, [
-      [field('name'), field('party'), field('rooms')],
-      ...(draft.pendingParty ? [[['Уточнить состав', (c: C, a: BotUxActor) =>
-        editField(c, a, { ...draft, pendingParty: undefined }, 'party')] as Button<C>]] : []),
-      [['Обязательные условия', (c, a) => criteria(c, a, draft, 'hard')]],
-      [['Предпочтения', (c, a) => criteria(c, a, draft, 'preferred')]],
-      [field('zone'), field('delivery'), field('quiet')],
-      [field('exceptional'), field('drops')],
-      [field('potential'), field('tezFamily')],
-      [['Предпросмотр', (c, a) => profilePreview(c, a, draft)], ['Отменить черновик', profilesButton[1]]],
-    ]);
+    const field = (key: ProfileField): Button<C> => [profileFields[key].label, (c, a) => editField(c, a, draft, key)];
+    const destination = criterionField('destinationIds');
+    const flow: PartyFlow = { done: editor, back: editor };
+    const pending = Boolean(draft.pendingParty);
+    await screen(ctx, actor, (notice ? notice + '\n\n' : '') + 'Поиск · черновик\n\n' + shortened(describeProfile(draft), 7000)
+      + (pending ? '\n\nСначала укажите возраст детей — нажмите «Кто едет».' : ''), [
+        [field('name'), [criteriaFields[destination.index].label, (c, a) => editField(c, a, draft, destination)]],
+        [['Кто едет', (c, a) => travelers(c, a, draft, flow)],
+          ['Номера', (c, a) => draft.value.profile.travelers.length ? rooms(c, a, draft, flow) : travelers(c, a, draft, flow)]],
+        [['Обязательные условия', (c, a) => criteria(c, a, draft, 'hard')]],
+        [['Предпочтения', (c, a) => criteria(c, a, draft, 'preferred')]],
+        [field('zone'), field('delivery'), field('quiet')],
+        [field('exceptional'), field('drops')],
+        [field('potential'), field('tezFamily')],
+        [['Предпросмотр', (c, a) => profilePreview(c, a, draft)], ['Отменить изменения', profilesButton[1]]],
+      ]);
   }
 
   async function criteria(ctx: C, actor: BotUxActor, draft: ProfileDraft, tier: 'hard' | 'preferred'): Promise<void> {
@@ -414,46 +611,39 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     ]);
   }
 
-  async function editField(ctx: C, actor: BotUxActor, draft: ProfileDraft, field: DraftField, retry?: string): Promise<void> {
-    const back: Action<C> = typeof field === 'string' ? (c, a) => editor(c, a, draft)
+  interface Ask { question?: string; retry?: string; next?: Step<C> }
+
+  /** Asks for one field. A guided step continues with `next`; an editor field returns to where it was opened. */
+  async function editField(ctx: C, actor: BotUxActor, draft: ProfileDraft, field: DraftField, { question, retry, next }: Ask = {}): Promise<void> {
+    const text = question ?? fieldHint(field);
+    const back: Action<C> = next ? menuButton[1] : typeof field === 'string' ? (c, a) => editor(c, a, draft)
       : (c, a) => criteria(c, a, draft, field.tier);
-    await prompt(ctx, actor, (retry ? shortened(retry, 1300) + '\n\n' : '') + fieldHint(field),
-      async (c, a, value) => {
-        let next: ProfileDraft;
-        try {
-          if (value.length > 400) throw new Error('Field too long');
-          next = setProfileField(draft, field, value);
-        } catch (error) {
-          return editField(c, a, draft, field, error instanceof AmbiguousTravelerError
-            ? error.message : 'Не удалось принять значение. Проверьте формат.');
-        }
-        if (field === 'name' && !draft.value.name && !next.value.profile.travelers.length) {
-          return editField(c, a, next, 'party');
-        }
-        if (typeof field !== 'string') return criteria(c, a, next, field.tier);
-        return editor(c, a, next);
-      }, back);
+    await prompt(ctx, actor, (retry ? shortened(retry, 1300) + '\n\n' : '') + text, async (c, a, value) => {
+      let updated: ProfileDraft;
+      try {
+        if (value.length > 400) throw new Error('Field too long');
+        updated = setProfileField(draft, field, value);
+      } catch (error) {
+        return editField(c, a, draft, field, { question, next,
+          retry: error instanceof FieldError ? error.message : 'Не удалось принять значение. Проверьте формат.' });
+      }
+      return (next ?? (typeof field === 'string' ? editor : (x, y, accepted) => criteria(x, y, accepted, field.tier)))(c, a, updated);
+    }, back);
   }
 
-  async function profilePreview(ctx: C, actor: BotUxActor, draft: ProfileDraft): Promise<void> {
+  async function profilePreview(ctx: C, actor: BotUxActor, draft: ProfileDraft, notice?: string): Promise<void> {
     const value = validateProfile(draft);
     const description = describeProfile(draft);
-    if (!value) return editor(ctx, actor, draft,
-      'Проверьте название, даты, данные путешественников и распределение по номерам.');
+    if (!value) return editor(ctx, actor, draft, draft.pendingParty ? 'Сначала укажите возраст детей — нажмите «Кто едет».'
+      : 'Проверьте название, даты, данные путешественников и распределение по номерам.');
     if (description.length > 9000) return editor(ctx, actor, draft, 'Сократите условия, чтобы просмотреть их целиком.');
-    await confirmation(ctx, actor, 'Проверьте профиль перед сохранением\n\n' + description,
-      { kind: 'save-profile', value, expectedRevision: draft.expectedRevision }, (c, a) => editor(c, a, draft));
-  }
-
-  async function naturalSearch(ctx: C, actor: BotUxActor): Promise<void> {
-    await prompt(ctx, actor, 'Опишите поездку своими словами: куда, откуда, на сколько ночей, кто едет.',
-      async (c, a, text) => {
-        if (text.length > 1500) return screen(c, a, 'Сократите описание до 1500 символов.', [
-          [['Попробовать ещё раз', naturalSearch]], [menuButton],
-        ]);
-        const { draft, warnings } = await interpretSearch(text, ports.llm);
-        await editor(c, a, draft, warnings.join('\n'));
-      });
+    const name = draft.value.name;
+    const saved = !travel ? 'Готово.' : draft.value.enabled
+      ? 'Поиск «' + name + '» включён. Подходящие предложения будут приходить по настройкам уведомлений.'
+      : 'Поиск «' + name + '» сохранён и выключен.';
+    await confirmation(ctx, actor, (notice ? shortened(notice, 1200) + '\n\n' : '') + 'Проверьте поиск\n\n' + description,
+      { kind: 'save-profile', value, expectedRevision: draft.expectedRevision },
+      (c, a) => editor(c, a, draft), [[['Изменить условия', (c, a) => editor(c, a, draft)]]], saved);
   }
 
   async function sources(ctx: C, actor: BotUxActor, cursor?: string): Promise<void> {
@@ -660,9 +850,12 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const token = parseBotUxCallbackData(data);
     const group = token ? tokens.get(token) : undefined;
     if (!group || !token || group.owner.ownerUserId !== actor.ownerUserId || group.owner.chatId !== actor.chatId
-        || message.date * 1000 < group.issuedAt - timeSkew
+        || message.date !== group.messageDate && message.date * 1000 < group.issuedAt - timeSkew
         || (group.origin === 'screen' && group.messageId !== message.message_id)) {
-      await ctx.answerCallbackQuery({ text: 'Кнопка устарела. Откройте меню.' }).catch(() => undefined);
+      // A stepper redraws its keyboard, so a button pressed twice is simply gone from the current screen.
+      const redrawn = sessions.get(actor.ownerUserId)?.screen?.messageId === message.message_id;
+      await ctx.answerCallbackQuery({ text: redrawn ? 'Экран уже обновлён. Нажмите кнопку ещё раз.' : 'Кнопка устарела. Откройте меню.' })
+        .catch(() => undefined);
       return;
     }
     if (busy.has(actor.ownerUserId)) {

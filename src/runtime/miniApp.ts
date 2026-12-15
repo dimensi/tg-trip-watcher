@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path';
 import { z } from 'zod';
 import { SearchProfileSchema } from '../domain/profile';
-import type { BotUxActor, BotUxPorts, OfferView } from '../bot/ux';
+import { searchSummary, type BotUxActor, type BotUxPorts, type OfferView } from '../bot/ux';
 import type { MiniAppConfig } from './miniAppConfig';
 import { destinationsOf, type SearchAi } from './searchAi';
 
@@ -40,7 +40,7 @@ const input = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('offer-disposition'), disposition: z.enum(['favorite', 'dismiss']),
     id: z.string().max(1024), requestId: z.uuid() }),
   z.object({ kind: z.literal('compare'), ids: z.array(z.string().max(1024)).min(2).max(4) }),
-  z.object({ kind: z.literal('draft'), consent: z.literal(true), text: z.string().trim().min(1).max(1500) }),
+  z.object({ kind: z.literal('draft'), text: z.string().trim().min(1).max(1500) }),
   z.object({ kind: z.literal('keywords'), id: z.string().max(100), words: z.array(z.string().max(100)).max(80).optional() }),
 ]);
 
@@ -111,6 +111,7 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
       };
       const [best, favorites] = await Promise.all([count('best'), count('favorites')]);
       return json(res,200,{ monitoring: monitoring(), active: overview?.active ?? profiles.items.filter(saved => saved.enabled).length, profiles: profiles.items.map(saved => ({...saved,
+        summary: searchSummary(saved.profile),
         keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile)) ?? [] })),
       sources, best, favorites, ai: !!searchAi });
     }

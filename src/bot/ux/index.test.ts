@@ -118,13 +118,14 @@ function setup(llm?: BotUxPorts['llm'], travel?: Parameters<typeof registerBotUx
   };
   const bot = new Bot('offline-token', { botInfo: botUser });
   bot.api.config.use(async (_previous, method, raw) => {
-    if (method === 'sendMessage') {
+    if (method === 'sendMessage' || method === 'editMessageText') {
       const payload = raw as unknown as Outbound;
       assert.equal(payload.chat_id, chat.id);
       assert.deepEqual(payload.link_preview_options, { is_disabled: true });
       assert.ok(payload.text.length <= 4096);
       const message: ReplyTarget = {
-        message_id: ++sequence, date: clock(), chat, from: botUser, text: payload.text,
+        message_id: method === 'sendMessage' ? ++sequence : (raw as { message_id: number }).message_id,
+        date: method === 'sendMessage' ? clock() : outgoing.at(-1)!.message.date, chat, from: botUser, text: payload.text,
         reply_to_message: undefined,
       };
       const keyboard = payload.reply_markup?.inline_keyboard ?? [];
@@ -155,8 +156,9 @@ function setup(llm?: BotUxPorts['llm'], travel?: Parameters<typeof registerBotUx
     return item;
   }
 
-  function button(label: string, item = latest()) {
-    const button = item.payload.reply_markup?.inline_keyboard?.flat().find((entry) => entry.text === label);
+  function button(label: string, item = latest(), row?: number) {
+    const keyboard = item.payload.reply_markup?.inline_keyboard;
+    const button = (row === undefined ? keyboard?.flat() : keyboard?.[row])?.find((entry) => entry.text === label);
     assert.ok(button, 'Expected button ' + label + ' on ' + item.payload.text);
     return button.callback_data;
   }
@@ -307,14 +309,20 @@ test('expired prompts and confirmation buttons cannot change durable state', asy
 test('guided profile validates ages, rooms and both tiers, then creates, edits, copies and toggles with revisions', async () => {
   const bot = setup();
   await bot.message('/reisen');
-  await bot.click('Профили');
-  await bot.click('Создать профиль');
+  await bot.click('Мои поиски');
+  await bot.click('Создать поиск');
+  await bot.click('Пошагово');
   await bot.answer('Отпуск');
-  await bot.answer('41@2027-01-10 | 2020-02-30');
-  assert.match(bot.latest().payload.text, /Проверьте формат/u);
-  await bot.answer('41@2027-01-10 | 2020-02-29');
-  await bot.click('Номера');
-  await bot.answer('1,2');
+  for (let step = 0; step < 4; step++) await bot.answer('-');
+  await bot.callback(bot.button('+', bot.latest(), 1), bot.latest().message);
+  await bot.click('Дата рождения ребёнка 1');
+  await bot.answer('2020-02-30');
+  assert.match(bot.latest().payload.text, /настоящая дата/u);
+  await bot.answer('2020-02-29');
+  await bot.click('Дальше ⌄');
+  await bot.click('2');
+  await bot.click('Дальше ⌄');
+  await bot.click('Изменить условия');
   await bot.click('Обязательные условия');
   const hardFields: [string, string][] = [
     ['Куда', 'Таиланд'], ['Откуда', 'Питер, Москва'], ['Даты вылета', '2027-01-10..2027-02-10'],
@@ -341,7 +349,7 @@ test('guided profile validates ages, rooms and both tiers, then creates, edits, 
     await bot.answer(value);
   }
   await bot.click('Предпросмотр');
-  assert.match(bot.latest().payload.text, /Проверьте профиль/u);
+  assert.match(bot.latest().payload.text, /Проверьте поиск/u);
   assert.equal(bot.mutations.length, 0);
   await bot.click('Подтвердить');
   const first = bot.mutations[0].value;
@@ -357,7 +365,7 @@ test('guided profile validates ages, rooms and both tiers, then creates, edits, 
   });
 
   await bot.click('Меню');
-  await bot.click('Профили');
+  await bot.click('Мои поиски');
   await bot.click('● Отпуск');
   await bot.click('Изменить');
   await bot.click('Название');
@@ -370,7 +378,7 @@ test('guided profile validates ages, rooms and both tiers, then creates, edits, 
   assert.equal(edited.value.profile.id, first.value.profile.id);
 
   await bot.click('Меню');
-  await bot.click('Профили');
+  await bot.click('Мои поиски');
   await bot.click('● Январь');
   await bot.click('Копировать');
   await bot.click('Предпросмотр');
@@ -382,7 +390,7 @@ test('guided profile validates ages, rooms and both tiers, then creates, edits, 
   assert.equal(copied.value.name, 'Копия Январь');
 
   await bot.click('Меню');
-  await bot.click('Профили');
+  await bot.click('Мои поиски');
   await bot.click('● Копия Январь');
   await bot.click('Выключить');
   const stored = bot.profiles.get(copied.value.profile.id);
@@ -395,28 +403,29 @@ test('guided profile validates ages, rooms and both tiers, then creates, edits, 
 
 const natural = 'Ищи Таиланд на две недели для четырёх взрослых и ребёнка. Вылет из Питера или Москвы. Желательно прямым рейсом.';
 
-test('natural-language fallback keeps preferred direct, retains both origins and asks for unknown ages', async () => {
+test('natural-language fallback keeps preferred direct, retains both origins and asks only for the child age', async () => {
   const bot = setup();
   await bot.message('/reisen');
-  await bot.click('Поиск своими словами');
-  await bot.answer(natural);
-  assert.match(bot.latest().payload.text, /Куда — TH/u);
-  assert.match(bot.latest().payload.text, /Откуда — LED, MOW/u);
-  assert.match(bot.latest().payload.text, /Ночи — 14…14/u);
-  assert.match(bot.latest().payload.text, /Желательно\nМакс. пересадок — 0/u);
-  assert.match(bot.latest().payload.text, /взрослых — 4, детей — 1/u);
-  await bot.click('Предпросмотр');
+  await bot.click('Создать поиск');
+  await bot.click('Описать своими словами');
+  await bot.message(natural);
+  assert.match(bot.latest().payload.text, /Взрослых: 4\nДетей: 1/u);
+  await bot.click('Дальше ⌄');
+  assert.match(bot.latest().payload.text, /Выберите возраст ребёнка/u);
+  await bot.click('7');
+  await bot.click('Дальше ⌄');
+  await bot.click('2');
+  await bot.click('Дальше ⌄');
+  assert.match(bot.latest().payload.text, /Куда: Таиланд/u);
+  assert.match(bot.latest().payload.text, /Откуда: Санкт-Петербург, Москва/u);
+  assert.match(bot.latest().payload.text, /Ночи: 14 ночей/u);
+  assert.match(bot.latest().payload.text, /Желательно\nМакс. пересадок: без пересадок/u);
   assert.equal(bot.mutations.length, 0);
-  assert.ok(!bot.latest().payload.reply_markup?.inline_keyboard?.flat().some(({ text }) => text === 'Подтвердить'));
-  await bot.click('Путешественники');
-  await bot.answer('30@2027-01-01, 31@2027-01-01, 32@2027-01-01, 33@2027-01-01 | -');
-  assert.match(bot.latest().payload.text, /Проверьте формат/u);
-  await bot.answer('30@2027-01-01, 31@2027-01-01, 32@2027-01-01, 33@2027-01-01 | 7@2027-01-01');
-  await bot.click('Предпросмотр');
   await bot.click('Подтвердить');
   const saved = bot.mutations[0].value;
   assert.equal(saved.kind, 'save-profile');
   assert.equal(saved.value.profile.travelers.find(({ role }) => role === 'child')?.age.kind, 'age');
+  assert.ok(saved.value.profile.travelers.filter(({ role }) => role === 'adult').every(({ age }) => age.kind === 'unknown'));
 });
 
 test('LLM reservation and provider receive the same bounded schema and normalized input without party information', async () => {
@@ -440,8 +449,9 @@ test('LLM reservation and provider receive the same bounded schema and normalize
     },
   });
   await bot.message('/reisen');
-  await bot.click('Поиск своими словами');
-  await bot.answer(natural + ' Имена Иван и Анна, дата рождения 2020-03-22, ID ' + owner.id + '.');
+  await bot.click('Создать поиск');
+  await bot.click('Описать своими словами');
+  await bot.message(natural + ' Имена Иван и Анна, дата рождения 2020-03-22, ID ' + owner.id + '.');
   assert.ok(reserved && generated);
   assert.equal(reserved.input, generated.input);
   assert.equal(reserved.signal, generated.signal);
@@ -450,7 +460,10 @@ test('LLM reservation and provider receive the same bounded schema and normalize
     reservationId: 'from-reservations', maxInputTokens: 512, maxOutputTokens: 384,
   });
   assert.doesNotMatch(generated.input, /Иван|Анна|2020|713840101|взрослых|ребёнка/u);
-  assert.match(bot.latest().payload.text, /Куда — TH/u);
+  await bot.click('7');
+  await bot.click('Дальше ⌄');
+  await bot.click('Дальше ⌄');
+  assert.match(bot.latest().payload.text, /Куда: Таиланд/u);
   assert.equal(bot.mutations.length, 0);
 });
 
@@ -462,10 +475,14 @@ test('LLM reserve denial or exception falls back without a provider call', async
       provider: { async generate() { generated = true; return { status: 'budget-rejected' }; } },
     });
     await bot.message('/reisen');
-    await bot.click('Поиск своими словами');
-    await bot.answer(natural);
+    await bot.click('Создать поиск');
+    await bot.click('Описать своими словами');
+    await bot.message(natural);
     assert.equal(generated, false);
-    assert.match(bot.latest().payload.text, /Куда — TH/u);
+    await bot.click('7');
+    await bot.click('Дальше ⌄');
+    await bot.click('Дальше ⌄');
+    assert.match(bot.latest().payload.text, /Куда: Таиланд/u);
   }
 });
 
@@ -577,15 +594,16 @@ test('malformed updates leave the active prompt intact and only manual import ac
     kind: 'manual-import', input: { kind: 'text', value: 'Фото объявления' },
   });
   await bot.click('Меню');
-  await bot.click('Поиск своими словами');
+  await bot.click('Создать поиск');
+  await bot.click('Описать своими словами');
   const otherPrompt = bot.latest().message;
   await bot.raw({ message: {
     ...otherPrompt, text: undefined, from: owner, caption: natural, photo: [],
     message_id: otherPrompt.message_id + 1, reply_to_message: otherPrompt,
   } as Update['message'] });
   assert.equal(bot.latest().message, otherPrompt);
-  await bot.answer(natural);
-  assert.match(bot.latest().payload.text, /Куда — TH/u);
+  await bot.message(natural);
+  assert.match(bot.latest().payload.text, /Взрослых: 4/u);
 });
 
 for (const flight of [false, true]) {
@@ -605,35 +623,37 @@ for (const flight of [false, true]) {
     };
     bot.profiles.set('p1', profile);
     await bot.message('/reisen');
-    await bot.click('Профили');
+    await bot.click('Мои поиски');
     await bot.click('● Состав');
     await bot.click('Изменить');
-    await bot.click('Путешественники');
-    await bot.answer('1990-01-01 | 7@2027-05-01');
+    await bot.click('Кто едет');
+    await bot.click('Ребёнок 1: 6 лет');
+    await bot.click('7');
+    await bot.click('Дальше ⌄');
     await bot.click('Предпросмотр');
     await bot.click('Подтвердить');
     const edited = bot.mutations[0].value;
     assert.equal(edited.kind, 'save-profile');
     assert.deepEqual(edited.value.profile.rooms, profile.profile.rooms);
     assert.deepEqual(edited.value.profile.travelers.map(({ id }) => id), ['person-10', 'person-20']);
+    assert.deepEqual(edited.value.profile.travelers[0], profile.profile.travelers[0]);
     if (flight) return;
 
     await bot.click('Меню');
-    await bot.click('Профили');
+    await bot.click('Мои поиски');
     await bot.click('● Состав');
     await bot.click('Изменить');
-    await bot.click('Путешественники');
-    await bot.answer('1990-01-01 | 10@2027-05-01, 7@2027-05-01');
-    assert.match(bot.latest().payload.text, /room-red: person-10 \/ room-blue: person-20/u);
-    assert.match(bot.latest().payload.text, /Назначьте номера для: c1/u);
-    await bot.click('Предпросмотр');
-    assert.equal(bot.mutations.length, 1);
+    await bot.click('Кто едет');
+    await bot.callback(bot.button('+', bot.latest(), 1), bot.latest().message);
+    await bot.click('10');
+    await bot.click('Дальше ⌄');
     await bot.click('Номера');
-    await bot.answer('room-red,room-blue,room-blue');
+    await bot.click('Ребёнок 2 → в номер 2');
+    await bot.click('Дальше ⌄');
     await bot.click('Предпросмотр');
     await bot.click('Подтвердить');
     assert.deepEqual(bot.profiles.get('p1')?.profile.rooms, [
-      { id: 'room-red', travelerIds: ['person-10'] }, { id: 'room-blue', travelerIds: ['c1', 'person-20'] },
+      { id: 'room-red', travelerIds: ['person-10'] }, { id: 'room-blue', travelerIds: ['person-20', 'c1'] },
     ]);
   });
 }
@@ -650,11 +670,13 @@ test('natural search excludes negated geography, flags dates, and rejects any pr
     },
   });
   await bot.message('/reisen');
-  await bot.click('Поиск своими словами');
-  await bot.answer('Ищи поездку не в Турцию, а в Таиланд на 7 ночей с 10 по 22 марта.');
+  await bot.click('Создать поиск');
+  await bot.click('Описать своими словами');
+  await bot.message('Ищи поездку не в Турцию, а в Таиланд на 7 ночей с 10 по 22 марта.');
+  await bot.click('Дальше ⌄');
   const { text } = bot.latest().payload;
-  assert.match(text, /Обязательно\nКуда — TH\nНочи — 7…7/u);
-  assert.doesNotMatch(text, /Куда — .*TR/u);
+  assert.match(text, /Куда: Таиланд\nНочи: 7 ночей/u);
+  assert.doesNotMatch(text, /Куда: .*Турция/u);
   assert.match(text, /Исключения и неоднозначные маршруты/u);
   assert.match(text, /Даты из запроса требуют уточнения/u);
 });
@@ -804,12 +826,11 @@ test('natural search saves only resolved route, flight and duration criteria aft
   for (const { text, hard, preferred, warning } of cases) {
     const bot = setup();
     await bot.message('/reisen');
-    await bot.click('Поиск своими словами');
-    await bot.answer(text);
+    await bot.click('Создать поиск');
+    await bot.click('Описать своими словами');
+    await bot.message(text);
     if (warning) assert.match(bot.latest().payload.text, warning);
-    await bot.click('Путешественники');
-    await bot.answer('1990-01-01 | -');
-    await bot.click('Предпросмотр');
+    await bot.click('Дальше ⌄');
     assert.equal(bot.mutations.length, 0);
     await bot.click('Подтвердить');
     assert.equal(bot.mutations.length, 1);
@@ -840,17 +861,16 @@ test('duration uncertainty in either order keeps nights out of the reservation a
       provider: { async generate() { assert.fail('A denied reservation must stay offline'); } },
     });
     await bot.message('/reisen');
-    await bot.click('Поиск своими словами');
-    await bot.answer(text);
+    await bot.click('Создать поиск');
+    await bot.click('Описать своими словами');
+    await bot.message(text);
     assert.equal(requests.length, 1);
     assert.ok(isCanonicalSearchIntentInput(requests[0]));
     assert.match(requests[0], /"code":"TH"/u);
     assert.doesNotMatch(requests[0], /"nights"/u);
     assert.match(bot.latest().payload.text, /Уточните продолжительность в поле «Ночи»/u);
 
-    await bot.click('Путешественники');
-    await bot.answer('1990-01-01 | -');
-    await bot.click('Предпросмотр');
+    await bot.click('Дальше ⌄');
     assert.equal(bot.mutations.length, 0);
     await bot.click('Подтвердить');
     const { value } = bot.mutations[0];
@@ -875,15 +895,14 @@ test('an unresolved direct-flight sentence suppresses stops in both orders', asy
       provider: { async generate() { assert.fail('A denied reservation must stay offline'); } },
     });
     await bot.message('/reisen');
-    await bot.click('Поиск своими словами');
-    await bot.answer(text);
+    await bot.click('Создать поиск');
+    await bot.click('Описать своими словами');
+    await bot.message(text);
     assert.equal(requests.length, 1);
     assert.ok(isCanonicalSearchIntentInput(requests[0]));
     assert.doesNotMatch(requests[0], /"direct"/u);
     assert.match(bot.latest().payload.text, /Уточните требование к прямому рейсу/u);
-    await bot.click('Путешественники');
-    await bot.answer('1990-01-01 | -');
-    await bot.click('Предпросмотр');
+    await bot.click('Дальше ⌄');
     assert.equal(bot.mutations.length, 0);
     await bot.click('Подтвердить');
     const { value } = bot.mutations[0];
@@ -911,18 +930,17 @@ test('ambiguous roster removal requires the remaining identity and preserves tha
   };
   bot.profiles.set('family', profile);
   await bot.message('/reisen');
-  await bot.click('Профили');
+  await bot.click('Мои поиски');
   await bot.click('● Семья');
   await bot.click('Изменить');
-  await bot.click('Путешественники');
-  await bot.answer('1990-01-01, 1992-01-01 | 7@2027-05-01');
-  assert.match(bot.latest().payload.text, /c1 \(номер 1\), c2 \(номер 2\)/u);
-  assert.match(bot.latest().payload.text, /Укажите, кто остаётся/u);
-  assert.equal(bot.latest().payload.reply_markup?.force_reply, true);
+  await bot.click('Кто едет');
+  await bot.callback(bot.button('−', bot.latest(), 1), bot.latest().message);
+  assert.match(bot.latest().payload.text, /Кто из детей не едет/u);
   assert.equal(bot.profiles.get('family'), profile);
   assert.equal(bot.mutations.length, 0);
 
-  await bot.answer('1990-01-01, 1992-01-01 | c2=7@2027-05-01');
+  await bot.click('Ребёнок 1: 7 лет · c1');
+  await bot.click('Дальше ⌄');
   await bot.click('Предпросмотр');
   assert.equal(bot.mutations.length, 0);
   await bot.click('Подтвердить');
@@ -933,7 +951,7 @@ test('ambiguous roster removal requires the remaining identity and preserves tha
   ]);
 });
 
-test('modern home requires explicit AI consent, accepts plain text, and confirms a complete family search', async t => {
+test('my searches accepts plain AI text from the owner and confirms both suggested family sizes', async t => {
   let calls = 0;
   const ai = openSearchAi(':memory:',async () => {
     calls++;
@@ -946,20 +964,18 @@ test('modern home requires explicit AI consent, accepts plain text, and confirms
   const bot = setup(undefined,{monitoring:()=>true,costs:()=>'',searchAi:ai});
   await bot.message('/reisen');
   assert.match(bot.latest().payload.text,/Мониторинг запущен/);
+  await bot.click('Мои поиски');
   await bot.click('Создать поиск');
   await bot.click('Описать своими словами');
-  await bot.message('Таиланд');
-  assert.equal(calls,0);
-  await bot.click('Согласен, продолжить');
   assert.equal(bot.latest().payload.reply_markup?.force_reply,undefined);
   await bot.message('Таиланд', {from:stranger});
   assert.equal(calls,0);
   await bot.message('Две недели в Таиланде из Петербурга или Москвы, на двоих с ребёнком. Дата рождения 2018-08-12.');
   assert.equal(calls,1);
-  await bot.click('4 взр., 1 дет., номеров: 2');
-  await bot.message('32, 34, 55, 60 | *');
-  assert.match(bot.latest().payload.text,/Поиск поездки/);
-  await bot.click('Предпросмотр');
+  await bot.click('4 взрослых, 1 ребёнок · 2 номера');
+  await bot.click('Дальше ⌄');
+  assert.match(bot.latest().payload.text,/Номеров: 2/);
+  await bot.click('Дальше ⌄');
   const token = bot.button('Подтвердить и начать поиск');
   const target = bot.latest().message;
   await bot.callback(token,target);
@@ -969,4 +985,18 @@ test('modern home requires explicit AI consent, accepts plain text, and confirms
   assert.equal(mutation.kind,'save-profile');
   assert.equal(mutation.value.profile.travelers.length,5);
   assert.deepEqual(mutation.value.profile.rooms.map(room=>room.travelerIds.length),[3,2]);
+  assert.ok(mutation.value.profile.travelers.filter(({ role }) => role === 'adult').every(({ age }) => age.kind === 'unknown'));
+
+  await bot.click('К поискам');
+  await bot.click('Создать поиск');
+  await bot.click('Описать своими словами');
+  await bot.message('Таиланд для двоих с ребёнком');
+  await bot.click('2 взрослых, 1 ребёнок · 1 номер');
+  await bot.click('7');
+  await bot.click('Дальше ⌄');
+  await bot.click('Дальше ⌄');
+  await bot.click('Подтвердить и начать поиск');
+  const second = bot.mutations[1].value;
+  assert.equal(second.kind, 'save-profile');
+  assert.deepEqual(second.value.profile.rooms.map(room => room.travelerIds.length), [3]);
 });

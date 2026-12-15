@@ -292,7 +292,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
   // Keep retry waits inside the cancellable getUpdates call. grammY's own
   // long-poll backoff does not use its controller. Offset confirmation has no signal.
   bot.api.config.use(async (previous, method, payload, signal) => {
-    if (!signal && interactive.getStore() && (method === 'sendMessage' || method === 'answerCallbackQuery')) {
+    if (!signal && interactive.getStore() && (method === 'sendMessage' || method === 'editMessageText' || method === 'answerCallbackQuery')) {
       return withRequestDeadline(interactiveTimeoutMs, pollAbort.signal as unknown as BotSignal,
         deadline => previous(method, payload, deadline));
     }

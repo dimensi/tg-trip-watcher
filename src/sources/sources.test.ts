@@ -100,34 +100,6 @@ test('TEZ differentiates tour scope, external flights and provisional hotel sign
   assert.equal(multiStay.result.candidates[0].terms.quote?.period, 'unknown');
 });
 
-test('TEZ distinguishes request IDs from a verified route echo and resolves only known geo IDs', () => {
-  const route = { ...context, cityId: 345, countryId: 1104 };
-  const sample = { ...envelope([row()]), departureCityId: 345, arrivalCountryId: 1104 };
-  const [checked] = mapTezResult(sample, route).entries;
-  assert.equal(checked.result.status, 'partial');
-  const [{ terms, evidence }] = checked.result.candidates;
-  assert.equal(terms.originId, 'MOW');
-  assert.equal(terms.destinationId, 'TR');
-  assert.equal(terms.originAirport, undefined);
-  assert.equal(terms.destinationAirport, undefined);
-  for (const field of [evidence.originId, evidence.destinationId]) {
-    assert.equal(field?.state, 'derived');
-    assert.ok(field?.locators.every((locator) => resolvesEvidenceLocator(locator, checked.message)));
-  }
-  const noEcho = { success: true, data: [row()] };
-  for (const ids of [route, { ...route, cityId: 99999, countryId: 99998 }]) {
-    const [entry] = mapTezResult(noEcho, ids).entries;
-    assert.equal(entry.result.status, 'partial');
-    assert.equal(entry.result.candidates[0].terms.originId, undefined);
-    assert.equal(entry.result.candidates[0].terms.destinationId, undefined);
-    assert.equal(entry.message.structuredFacts?.['route.cityId'], undefined);
-    assert.equal(entry.message.structuredFacts?.['route.countryId'], undefined);
-    assert.equal(entry.message.structuredFacts?.['request.cityId'], ids.cityId);
-    assert.equal(entry.message.structuredFacts?.['request.countryId'], ids.countryId);
-  }
-  assert.throws(() => mapTezResult(sample, context), /route mismatch/);
-});
-
 test('TEZ validates strict queries and uses fixed endpoints with a shared retry budget', async () => {
   assert.equal(TezQuerySchema.safeParse(query).success, true);
   for (const invalid of [{ before: '2027-01-21' }, { nightsMax: 16 }, { priceMin: 500_001 },

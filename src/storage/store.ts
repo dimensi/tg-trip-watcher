@@ -81,11 +81,12 @@ interface DeliveryRow {
   binding_provenance: 'established' | 'uncertain' | 'unbound';
 }
 
-// Expected product gaps on an admitted family observation do not signal a failing parser or queue.
-const indicativeTezFamily = `r.parser='structured:tez-tour-v2'
+// Expected gaps on scoped TEZ observations do not signal a failing parser or queue.
+const indicativeTez = `r.parser='structured:tez-tour-v2'
   AND json_extract(i.message,'$.revision.post.source')='tez-tour'
-  AND json_type(i.message,'$.structuredFacts."request.familyScope"')='text'
-  AND json_type(i.message,'$.structuredFacts."party.childBandsChecked"')='true'
+  AND ((json_type(i.message,'$.structuredFacts."request.familyScope"')='text'
+    AND json_type(i.message,'$.structuredFacts."party.childBandsChecked"')='true')
+    OR json_type(i.message,'$.structuredFacts."request.indicativeScope"')='text')
   AND json_array_length(r.result,'$.candidates')=1
   AND json_extract(r.result,'$.status')='partial'
   AND json_extract(r.result,'$.candidates[0].terms.departureDate') IS NULL
@@ -1850,7 +1851,7 @@ export class TravelStore {
           json_extract(r.result,'$.candidates[0]') AS candidate, i.key,
           (SELECT max(o.observed) FROM raw_observations o WHERE o.revision=i.key) AS observed
         FROM parse_results r JOIN inbox i ON i.key=r.revision
-        WHERE ${indicativeTezFamily}
+        WHERE ${indicativeTez}
           AND json_extract(r.result,'$.candidates[0].terms.tripType')='package'
           AND json_extract(r.result,'$.candidates[0].terms.quote.period')='stay'
           AND json_extract(r.result,'$.candidates[0].terms.checkInDate') >= ?
@@ -1869,6 +1870,35 @@ export class TravelStore {
       const { terms: { checkInDate, quote } } = decode<AttributedCandidate['candidate']>(candidate);
       return checkInDate && quote?.original.kind === 'exact'
         ? [{ scope, checkIn: checkInDate, price: quote.original.amount, observedAt: iso(observed), status }] : [];
+    });
+  }
+
+  public listTezIndicativeQuotes(scope: string, queries: readonly string[]) {
+    if (!queries.length) return [];
+    const now = this.clock();
+    const rows = this.all<{ candidate: string; observed: number; external: number }>(`
+      WITH scoped AS (
+        SELECT json_extract(r.result,'$.candidates[0]') AS candidate,
+          json_extract(i.message,'$.structuredFacts."price.externalFlights"') AS external,
+          json_extract(i.message,'$.structuredFacts."request.queryScope"') AS query,
+          (SELECT max(o.observed) FROM raw_observations o WHERE o.revision=i.key) AS observed, i.key
+        FROM parse_results r JOIN inbox i ON i.key=r.revision
+        WHERE ${indicativeTez}
+          AND json_extract(i.message,'$.structuredFacts."request.indicativeScope"')=?
+          AND json_extract(i.message,'$.structuredFacts."request.queryScope"') IN (SELECT value FROM json_each(?))
+          AND json_extract(r.result,'$.candidates[0].terms.checkInDate') >= ?
+      ), ranked AS (
+        SELECT *, row_number() OVER (PARTITION BY query ORDER BY observed DESC,key) AS latest
+        FROM scoped WHERE observed > ? AND observed <= ?
+      )
+      SELECT candidate, observed, external FROM ranked WHERE latest=1
+      ORDER BY json_extract(candidate,'$.terms.checkInDate') LIMIT 8`,
+    scope, JSON.stringify(queries), iso(now).slice(0, 10), now - 86_400_000, now);
+    return rows.flatMap(({ candidate, observed, external }) => {
+      const { terms: { checkInDate, nights, quote }, sources } = decode<AttributedCandidate['candidate']>(candidate);
+      return checkInDate && quote?.original.kind === 'exact'
+        ? [{ checkIn: checkInDate, nights, price: quote.original.amount, observedAt: iso(observed),
+          external: Boolean(external), url: sources[0].links.at(-1) }] : [];
     });
   }
 
@@ -1910,7 +1940,7 @@ export class TravelStore {
         incompleteProjections: this.projectionCount(`status='partial' AND NOT EXISTS (
           SELECT 1 FROM parse_results r JOIN inbox i ON i.key=r.revision
           WHERE r.revision=projection_results.revision AND r.parser=projection_results.parser
-          AND projection_results.offered=0 AND ${indicativeTezFamily})`),
+          AND projection_results.offered=0 AND ${indicativeTez})`),
         terminalProjections: this.projectionCount("status='terminal'"),
         reconciliationProjections: this.projectionCount("status='reconcile'"),
         exhaustedParses: this.get<{ count: number }>(`SELECT count(*) AS count FROM jobs
@@ -1953,7 +1983,7 @@ export class TravelStore {
           )`, now, this.maxAttempts, now)!,
         revisionConflicts: this.get<{ count: number }>('SELECT count(*) AS count FROM post_heads WHERE conflict IS NOT NULL')!.count,
         partialParses: this.get<{ count: number }>(`SELECT count(*) AS count FROM parse_results r JOIN inbox i ON i.key=r.revision
-          WHERE json_extract(r.result,'$.status')='partial' AND NOT coalesce((${indicativeTezFamily}),0)`)!.count,
+          WHERE json_extract(r.result,'$.status')='partial' AND NOT coalesce((${indicativeTez}),0)`)!.count,
         emptyParses: this.get<{ count: number }>(`SELECT count(*) AS count FROM parse_results
           WHERE json_extract(result,'$.status')='success' AND json_array_length(result,'$.candidates')=0`)!.count,
       };

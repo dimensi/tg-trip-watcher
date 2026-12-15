@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Bot, Context } from 'grammy';
+import { tezDiagnosticCode } from '../domain/profile';
 import type { StructuredAuthorization } from '../services/travelPipeline';
 import { createTezSource, tezQueryScope, TezQuerySchema, type SourceHttpOptions, type SourceRequestAdmission, type TezFamilyAccommodation } from '../sources';
 import type { StoredProfile } from '../storage';
@@ -7,7 +8,7 @@ import type { TelegramSourceClient } from '../telegram/sourceAdapter';
 import { createTravelHost, type TravelHostOptions } from './host';
 import { createCbrPrefetch, type CbrPrefetchOptions } from './sourcesFx';
 import { createManualSources, type ApprovedTelegramPostLookup } from './sourcesManual';
-import { tezFamilyParty, tezFamilyScope, tezParserVersion, tezQueries, type TezSearchFilters } from './sourcesTez';
+import { isTezIndicative, tezFamilyParty, tezFamilyScope, tezParserVersion, tezQueries, type TezSearchFilters } from './sourcesTez';
 
 type TezSchedule = SourceHttpOptions & {
   enabled: true;
@@ -28,6 +29,18 @@ interface SourceReport {
   coverage: 'bounded' | 'none';
   outcomes: Record<string, number>;
 }
+
+const ineligible = {
+  'unsupported-party': 'нет поддерживаемого размещения',
+  'family-consent-required': 'нет согласия на поиск с датой рождения',
+  'family-birth-date-required': 'не указана дата рождения',
+  'unsupported-trip': 'в поиске нет пакетных туров',
+  'unbounded-profile': 'нужны направление, окно дат и диапазон ночей',
+  'expired-profile': 'окно поиска уже прошло',
+  'unsupported-route': 'направление не поддерживается',
+  'unsupported-bounds': 'диапазон не поддерживается',
+  'family-accommodation-unsupported': 'нет подтверждённого семейного размещения',
+} as const;
 
 function sourceOptions(options: SourceHttpOptions, signal: AbortSignal, clock: () => number): SourceHttpOptions {
   const request = options.fetch ?? globalThis.fetch;
@@ -81,6 +94,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     Boolean(enabled && activeOwner() && post.source === 'tez-tour' && parserVersion === tezParserVersion);
 
   let last: SourceReport | undefined;
+  let lastRequests: { time: string; attempts: number; returned: number; failed: number; rows: number; mapped: number } | undefined;
   const manual: ReturnType<typeof createManualSources> = createManualSources({
     owner: actor => activeOwner() && actor.ownerUserId === configuredOwner &&
       actor.chatId === configuredOwner && host.health().state === 'running',
@@ -90,17 +104,23 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
   });
   const host = createTravelHost(bot, {
     ...options, clock,
+    sourceSearchResults(profileId): string | undefined {
+      const row = enabled && available() && host.owner.listProfiles().find(row => row.profileId === profileId);
+      if (!row || !current(row)?.hard.destinationIds?.includes('HKT')) return;
+      return ['TEZ TOUR · Пхукет', ...indicativeLines(row)].join('\n');
+    },
     sourceDiagnostics(): string {
-      if (!enabled && !fx) return 'TEZ и CBR выключены.';
-      if (!last) return 'TEZ/CBR: цикл ещё не завершён.';
-      const rows = familyQuotes();
       return [
-        'TEZ/CBR: ' + last.status,
-        ...Object.entries(last.outcomes).map(([code, count]) => code + ' — ' + count),
-        ...rows.map(({ profile, checkIn, price, observedAt, status }) =>
+        !enabled ? 'TEZ TOUR выключен.' : !lastRequests ? 'TEZ TOUR включён. Запросов ещё не было.'
+          : `TEZ TOUR · ${lastRequests.time.slice(0, 16).replace('T', ' ')} UTC · HTTP-попыток: ${lastRequests.attempts}; `
+          + `ответов: ${lastRequests.returned}; ошибок: ${lastRequests.failed}; строк: ${lastRequests.rows}; проверено: ${lastRequests.mapped}.`,
+        ...Object.entries(last?.outcomes ?? {}).map(([code, count]) =>
+          (Object.hasOwn(ineligible, code) ? `Не запланировано: ${ineligible[code as keyof typeof ineligible]}` : code) + ' — ' + count),
+        ...familyQuotes().map(({ profile, checkIn, price, observedAt, status }) =>
           `TEZ · профиль ${profile} · заезд ${checkIn} · ориентир ${price.amount} ${price.currency}`
           + ` · ${observedAt.slice(0, 16).replace('T', ' ')} UTC · ${status === 'available' ? 'отель сообщает о наличии' : 'наличие отеля неизвестно'}`),
-        ...(rows.length ? ['Вылет, итоговая стоимость и наличие мест требуют отдельной проверки.'] : []),
+        ...(enabled && available() ? host.owner.listProfiles().filter(row => current(row)?.hard.destinationIds?.includes('HKT'))
+          .slice(0, 4).flatMap(row => ['TEZ · поиск ' + tezDiagnosticCode(row.profileId), ...indicativeLines(row, true)]) : []),
       ].join('\n');
     },
     manual: {
@@ -147,6 +167,25 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     });
   }
 
+  function indicativeLines(row: ProfileRef, summary = false): string[] {
+    const profile = current(row);
+    if (!enabled || !filters || !profile) return ['Поиск выключен или недоступен.'];
+    const plan = tezQueries(profile, new Date(clock()).toISOString().slice(0, 10), filters, enabled.familyAccommodations);
+    if (plan.status !== 'planned') return [`Запрос TEZ не запланирован: ${ineligible[plan.status]}.`];
+    const queries = plan.queries.filter(isTezIndicative);
+    if (!queries.length) return ['Нет анонимной котировки для параметров этого поиска.'];
+    const quotes = host.owner.tezIndicativeQuotes(row, queries.map(tezQueryScope));
+    const shown = summary ? quotes.sort((a, b) => Number(a.external) - Number(b.external)
+      || Number(a.price.amount) - Number(b.price.amount)).slice(0, 1) : quotes;
+    return [
+      'Ориентир за 2 взрослых, 1 номер. Заезд — не дата вылета. Аэропорты, пересадки, багаж, наличие и соответствие бюджету вашей группы не подтверждены. Это не результат для уведомлений.',
+      ...(shown.length ? shown.map(({ checkIn, nights, price, external, observedAt, url }) =>
+        `Заезд ${checkIn} · ${nights} ноч. · ${price.amount} ${price.currency}`
+        + (external ? ' · не полная цена: регулярный рейс подбирается отдельно' : ' · цена пакета')
+        + ` · ${observedAt.slice(0, 16).replace('T', ' ')} UTC\n${url ?? ''}`) : ['Свежих проверенных котировок пока нет.']),
+    ];
+  }
+
   async function cycle(): Promise<SourceReport> {
     const outcomes: Record<string, number> = {};
     const count = (code: string) => { outcomes[code] = (outcomes[code] ?? 0) + 1; };
@@ -165,7 +204,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     const jobs = new Map<string, SearchJob>();
     const add = (query: SearchJob['query'], { profileId, revision }: ProfileRef) => {
       const profile = { profileId, revision };
-      const key = JSON.stringify([query, query.familyParty && profile]);
+      const key = JSON.stringify([query, (query.familyParty || isTezIndicative(query)) && profile]);
       const prior = jobs.get(key);
       if (prior) {
         if (!prior.profiles.some(row => row.profileId === profileId && row.revision === revision)) prior.profiles.push(profile);
@@ -184,7 +223,8 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
           const plan = plans.get(profile.profileId) ?? tezQueries(value, date, filters, enabled.familyAccommodations);
           plans.set(profile.profileId, plan);
           if (plan.status !== 'planned') continue;
-          const next = plan.queries.find(candidate => candidate.cityId === query.cityId && candidate.countryId === query.countryId);
+          const next = plan.queries.find(candidate => candidate.cityId === query.cityId && candidate.countryId === query.countryId
+            && candidate.tourId === query.tourId && candidate.nightsMin === query.nightsMin && candidate.after <= query.before);
           if (next) add(next, profile);
         }
       }
@@ -215,6 +255,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     }
     if (pendingSearches.length > maxSearches) count('search-cycle-limit');
     const batch = pendingSearches.splice(0, maxSearches);
+    const requests = { time: '', attempts: 0, returned: 0, failed: 0, rows: 0, mapped: 0 };
     for (const { query, profiles } of batch) {
       if (!available()) break;
       const eligible = () => query.after >= utcDate() && profiles.some(current);
@@ -223,6 +264,8 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
         ...http, enabled: true, familyAccommodations: enabled.familyAccommodations,
         fetch(input, init) {
           if (!eligible()) throw new Error('TEZ query revoked');
+          requests.time = new Date(clock()).toISOString();
+          requests.attempts++;
           return http.fetch!(input, init);
         },
         async admitRequest(deadline) {
@@ -231,6 +274,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
           if (!eligible()) throw new Error('TEZ query revoked');
         },
       });
+      const attemptsBefore = requests.attempts;
       try {
         const profile = query.familyParty && current(profiles[0]);
         if (query.familyParty && (!profile || profile.tezFamilyConsent !== true)) {
@@ -244,7 +288,12 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
           childBirthDates: profile.travelers.flatMap(({ role, age }) =>
             role === 'child' && age.kind === 'dob' ? [age.dateOfBirth] : []),
         } : undefined;
-        const mapped = await source.search(query, family);
+        const indicative = isTezIndicative(query);
+        const mapped = await source.search(query, family, indicative
+          ? tezFamilyScope(String(configuredOwner), profiles[0].profileId, profiles[0].revision) : undefined);
+        requests.returned++;
+        requests.rows += mapped.rows;
+        requests.mapped += mapped.entries.length;
         if (!eligible()) {
           count('search-revoked');
           continue;
@@ -253,7 +302,20 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
         if (!mapped.entries.length) count('no-mapped-rows');
         if (mapped.moreResults !== false) count(mapped.moreResults === true ? 'more-results' : 'result-limit-unknown');
         for (const issue of mapped.issues) count(issue);
-        for (const { message, result } of mapped.entries) {
+        const value = indicative && current(profiles[0]);
+        const entries = indicative ? mapped.entries.filter(({ result }) => {
+          if (!value || result.status !== 'partial') return false;
+          const { terms } = result.candidates[0];
+          const hard = value.hard;
+          return (!hard.hotelIds || Boolean(terms.propertyId && hard.hotelIds.includes(terms.propertyId)))
+            && (!hard.mealPlanIds || Boolean(terms.mealPlanId && hard.mealPlanIds.includes(terms.mealPlanId)))
+            && (hard.minHotelStars === undefined || (terms.hotelStars ?? 0) >= hard.minHotelStars)
+            && (hard.transferIncluded === undefined || terms.transferIncluded === hard.transferIncluded);
+        }).sort((a, b) => Number(a.message.structuredFacts?.['price.externalFlights'])
+          - Number(b.message.structuredFacts?.['price.externalFlights'])
+          || Number(a.message.structuredFacts?.['price.total']) - Number(b.message.structuredFacts?.['price.total'])).slice(0, 1) : mapped.entries;
+        if (indicative && !entries.length) count('no-eligible-indicative-row');
+        for (const { message, result } of entries) {
           try {
             host.ingest.acceptStructured(message, { ...result, parserVersion: tezParserVersion });
             count('row-admitted-or-already-present');
@@ -269,9 +331,11 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
           }
         }
       } catch {
+        if (requests.attempts > attemptsBefore) requests.failed++;
         count(eligible() ? 'search-failed' : 'search-revoked');
       }
     }
+    if (requests.attempts) lastRequests = requests;
     return { status: available() ? 'ran' : signal.aborted ? 'stopped' : 'unavailable',
       coverage: batch.length ? 'bounded' : 'none', outcomes };
   }

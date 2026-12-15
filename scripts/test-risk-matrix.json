@@ -425,8 +425,8 @@
         "TEZ differentiates tour scope, external flights and provisional hotel signals"
       ],
       [
-        "src/sources/sources.test.ts",
-        "TEZ distinguishes request IDs from a verified route echo and resolves only known geo IDs"
+        "src/runtime/sources.test.ts",
+        "TEZ shows scoped Phuket pair quotes for a two-room family across both search pages"
       ],
       [
         "src/sources/sources.test.ts",

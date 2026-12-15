@@ -392,6 +392,9 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   const ports = createStage1HostPorts();
   let attempts = 0;
   let fallbackCalls = 0;
+  let skipLocal = false;
+  const response = (offers: unknown[]) => ({ choices: [{ finish_reason: 'stop',
+    message: { content: JSON.stringify({ offers }) } }] } as Awaited<ReturnType<ReturnType<typeof import('./wholePost').openAiWholePostTransport>>>);
   const parser = wholePostParser({ ...ports.parsing.parser, async parse() {
     fallbackCalls++;
     throw new Error('Approved posts must use the whole-post model');
@@ -400,9 +403,22 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     assert.equal(request.model, 'gpt-4o-mini');
     assert.equal(request.response_format?.type, 'json_schema');
     assert.doesNotMatch(JSON.stringify(request.messages), /https:\/\//u);
-    assert.match(JSON.stringify(request.messages), /\[L1\]/u);
     if (++attempts === 1) throw new Error('Synthetic provider failure');
-    return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ offers: [
+    const input = JSON.stringify(request.messages[1]);
+    if (input.includes('69800P') || input.includes('66400 рублей')) {
+      const markedPrice = input.includes('69800P');
+      return response([{
+        first: 'T1', last: 'T4', tripType: 'package',
+        origin: markedPrice ? { line: 'T2', excerpt: 'Москва', value: 'Москва' } : null,
+        destination: markedPrice ? { line: 'T1', excerpt: 'Пхукет', value: 'Пхукет' }
+          : { line: 'T2', excerpt: 'Пхукете', value: 'Пхукете' },
+        start: markedPrice ? { line: 'T3', excerpt: '19.12.26', value: '2026-12-19' } : null,
+        end: null, nights: null, price: markedPrice ? { line: 'T4', excerpt: '69800P', kind: 'exact',
+          amount: '69800', maximum: null, currency: 'RUB', basis: 'unknown' } : null, link: markedPrice ? null : '[L1]',
+      }]);
+    }
+    assert.match(input, /\[L1\]/u);
+    return response([
       { first: 'T1', last: 'T4', tripType: 'package',
         origin: { line: 'T1', excerpt: 'Петербурга', value: 'Петербурга' },
         destination: { line: 'T1', excerpt: 'Паттайю', value: 'Паттайю' },
@@ -412,8 +428,10 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
         price: { line: 'T3', excerpt: 'от 98 347 ₽ с человека', kind: 'from', amount: '98347', maximum: null,
           currency: 'RUB', basis: 'person' }, link: '[L1]' },
       { first: 'C10', price: 'hallucinated' },
-    ] }) } }] } as Awaited<ReturnType<ReturnType<typeof import('./wholePost').openAiWholePostTransport>>>;
-  });
+    ]);
+  }, undefined, { test: () => skipLocal, local: { version: ports.stage1.version,
+    parse: async (message, { signal }) => ports.stage1.parse(message, { signal, modelState: 'opt-in-required',
+      modelPreviouslyAvailable: false }) } });
   const f = await openHost(t, ports, { parser, matching: readProductionPricing(undefined, () => undefined) });
   const defaults = newProfile().value.profile;
   const family = profile('thai-family', 2, 1, { ...defaults.hard, destinationIds: ['TH'] });
@@ -438,6 +456,29 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   assert.match(f.sends[0].text, /с человека/u);
   assert.equal(fallbackCalls, 0);
   assert.equal(attempts, 2);
+  const phuket = [
+    ['Пхукет, 12 ночей\nВылет из: #Москва\nДаты: 19.12.26 - 31.12.26\nЦена: 69800P', 'MOW', '2026-12-19', '69800', 'unknown'],
+    ['Азия для Петербурга на прямых рейсах:\n11 ночей на Пхукете за 66400 рублей с человека!\n'
+      + 'Перелёты с багажом, проживание, завтраки, трансферы и страховка в цене\n'
+      + 'Вылет 15 декабря: https://book.example/phuket', 'LED', '2026-12-15', '66400', 'person'],
+  ];
+  for (const local of [false, true]) {
+    skipLocal = local;
+    for (const [index, [text, origin, departure, amount, basis]] of phuket.entries()) {
+      const id = (local ? 50 : 40) + index;
+      f.live(telegram(id, text));
+      await until(() => f.results().some(result => result.revision.post.messageId === String(id)));
+      const stored = f.results().find(result => result.revision.post.messageId === String(id));
+      assert.equal(stored?.candidates.length, 1);
+      const { terms } = stored!.candidates[0];
+      assert.equal(terms.originId, origin);
+      assert.equal(terms.destinationId, 'HKT');
+      assert.equal(terms.departureDate, departure);
+      assert.deepEqual(terms.quote?.original, { kind: 'exact', amount: { amount, currency: 'RUB' } });
+      assert.equal(terms.quote?.basis.kind, basis);
+    }
+  }
+  assert.equal(attempts, 4);
 });
 
 test('emoji-prefixed supplier clauses still fence indicative quotes', async () => {

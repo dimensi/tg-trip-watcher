@@ -132,9 +132,10 @@ function normalize(attributed: AttributedCandidate, captures: RawCaptures, autho
     || candidate.evidence[terms.tripType === 'hotel' ? 'checkInDate' : 'departureDate']?.state === 'uncertain') return;
   const raw = verifiedCaptures(candidate, captures);
   if (!raw) return;
-  // The TEZ family contract captures a private price observation, with no reusable package or checkout evidence.
+  // Scoped TEZ observations are not reusable offers, even if later supplied with a date.
   if (ref.revision.post.source === 'tez-tour' && [...raw.values()].flat()
-    .some(message => message.structuredFacts?.['request.familyScope'] !== undefined)) return;
+    .some(message => message.structuredFacts?.['request.familyScope'] !== undefined
+      || message.structuredFacts?.['request.indicativeScope'] !== undefined)) return;
   const sourceKey = candidateOfferKey(attributed);
   const proposedStrongKey = candidate.identity && authority.verifyCanonicalIdentity ? comparableKey(candidate) : undefined;
   const strongKey = proposedStrongKey && authority.verifyCanonicalIdentity?.({

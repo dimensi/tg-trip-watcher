@@ -16,6 +16,7 @@ test('source settings opt in strictly and require bounded public TEZ filters', (
   }), {
     intervalMs: 900_000, cbr: { maxAgeDays: 2 }, tez: { enabled: true, maxSearches: 4, filters: {
       currency: 8390, priceMin: 0, priceMax: 80000, hotelClassId: 2, rAndBId: 3,
+      hotelClassBetter: true, rAndBBetter: true,
     } },
   });
 });

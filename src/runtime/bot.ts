@@ -30,6 +30,7 @@ export interface BotRuntimeAttachmentOptions {
   monitoring?: () => boolean;
   monitoringText?: () => string;
   sourceCount?: () => number;
+  sourceSearchResults?: (profileId: string) => string | undefined;
   reportRenderer?: ReportsOptions<Context>['renderer'];
   runInteractive?: (handle: (pass: () => Promise<void>) => Promise<void>, next: () => Promise<void>) => Promise<void>;
 }
@@ -129,6 +130,7 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
       });
       const registered = registerBotUx(host, ports, reports.open, options.monitoring && {
         monitoring, monitoringText: options.monitoringText, sourceCount: options.sourceCount, searchAi, costs, webApp: miniApp?.menu ? miniApp.url : undefined,
+        sourceSearchResults: options.sourceSearchResults,
       });
       searchAi?.setActive(() => {
         const owner = access.ownerUserId();

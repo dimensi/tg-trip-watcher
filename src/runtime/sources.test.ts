@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { Bot } from 'grammy';
+import type { InlineKeyboardMarkup, Message, Update } from 'grammy/types';
 import { Api } from 'telegram';
 import { returnBigInt } from 'telegram/Helpers';
 import type { AttributedCandidate, OfferMatch, RawSourceMessage, SearchProfile } from '../domain';
@@ -67,13 +68,35 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
     await Promise.all(cleanup.map(stop => stop()));
     rmSync(directory, { recursive: true, force: true });
   });
+  const botInfo = { id: 123, is_bot: true, first_name: 'Trip', username: 'trip_bot',
+    can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false,
+    can_connect_to_business: false, has_main_web_app: false, has_topics_enabled: false, allows_users_to_create_topics: false } as const;
+  let bot: Bot;
+  let screen: Message.TextMessage;
+  const chat = { id: actor.chatId, type: 'private', first_name: 'Owner' } as const;
+  const user = { id: actor.ownerUserId, is_bot: false, first_name: 'Owner' } as const;
+  let update = 0;
+  const sendUpdate = (data: Omit<Update, 'update_id'>) => bot.handleUpdate({ ...data, update_id: ++update });
+  const openMenu = () => sendUpdate({ message: { message_id: 900, chat, from: user, date: Math.floor(Date.now() / 1000),
+    text: '/start', entities: [{ type: 'bot_command', offset: 0, length: 6 }] } });
+  async function click(label: string | RegExp) {
+    const button = screen.reply_markup?.inline_keyboard.flat().find(button =>
+      typeof label === 'string' ? button.text === label : label.test(button.text));
+    assert.ok(button && 'callback_data' in button, String(label));
+    await sendUpdate({ callback_query: { id: String(update), from: user, message: screen, chat_instance: 'trip',
+      data: button.callback_data } });
+    return screen.text;
+  }
   function open(sources?: TravelSourcesOptions, shutdownSession: () => Promise<void> = async () => {}, pricing = matching) {
-    const bot = new Bot('123:offline');
+    bot = new Bot('123:offline', { botInfo });
     bot.api.config.use(async (_previous, method, request) => {
-      assert.equal(method, 'sendMessage');
+      if (method === 'answerCallbackQuery') return { ok: true, result: true } as never;
+      assert.ok(method === 'sendMessage' || method === 'editMessageText');
       assert.ok('text' in request && typeof request.text === 'string');
       notifications.push(request.text);
-      return { ok: true, result: { message_id: ++sends, chat: { id: actor.chatId } } } as never;
+      screen = { message_id: ++sends, chat, from: botInfo, date: Math.floor(Date.now() / 1000), text: request.text,
+        reply_markup: 'reply_markup' in request ? request.reply_markup as InlineKeyboardMarkup : undefined };
+      return { ok: true, result: screen } as never;
     });
     const host = createTravelHostWithSources(bot, {
       databasePath: path, config: {
@@ -105,10 +128,73 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
       await delay(5);
     }
   }
-  return { open, path, socketPath, scalar, until, notifications, clock: () => now, parses: () => parses, sends: () => sends, revoke: () => { owner = null; },
+  return { open, openMenu, click, path, socketPath, scalar, until, notifications, clock: () => now, parses: () => parses, sends: () => sends, revoke: () => { owner = null; },
     setChat: (chatId: number | null) => { configuredChat = chatId; },
     setTime: (time: string) => { now = Date.parse(time); } };
 }
+
+test('TEZ shows scoped Phuket pair quotes for a two-room family across both search pages', async t => {
+  const f = fixture(t);
+  const family: SearchProfile = { ...childProfile, id: 'phuket-family', hard: {
+    originIds: ['LED'], destinationIds: ['HKT'], nights: { min: 12, max: 14 },
+    departureDates: { from: '2027-02-20', to: '2027-03-31' }, minHotelStars: 4,
+  }, travelers: [...childProfile.travelers, ...['b', 'd', 'e'].map(id => ({ ...profile.travelers[0], id }))],
+  rooms: [{ id: '1', travelerIds: ['a', 'b', 'c'] }, { id: '2', travelerIds: ['d', 'e'] }],
+  notifications: { timeZone: 'UTC', mode: { kind: 'instant' } }, tezFamilyConsent: true };
+  const disabled = f.open();
+  await disabled.start();
+  disabled.owner.changeProfile({ kind: 'upsert', profile: family, expectedRevision: null });
+  await disabled.stop();
+  const options = readProductionSources({ TRIP_TEZ: '1', TRIP_TEZ_CURRENCY: '8390', TRIP_TEZ_PRICE_MAX: '1500000',
+    TRIP_TEZ_HOTEL_CLASS_ID: '2566', TRIP_TEZ_MEAL_ID: '15350', TRIP_TEZ_MAX_SEARCHES: '1' });
+  assert.ok(options.tez?.enabled);
+  const windows: string[][] = [];
+  const host = f.open({ ...options, tez: { ...options.tez, attempts: 1, async fetch(input) {
+    const params = new URL(String(input)).searchParams;
+    for (const [key, value] of Object.entries({
+      cityId: '521', countryId: '12695', tourId: '14369', accommodationId: '2', currency: '8390',
+      nightsMin: '12', nightsMax: '14', hotelClassBetter: 'true', rAndBBetter: 'true',
+    })) assert.equal(params.get(key), value, key);
+    assert.doesNotMatch(params.toString(), /birthday|birth|dob|2020|1992/iu);
+    windows.push([params.get('after')!, params.get('before')!]);
+    const early = params.get('after') === '20.02.2027';
+    const resort = ['Пхукет', 'PHUKET', 14369, 7078312];
+    const row = [early ? '02.03.2027' : '14.03.2027', [], 'Вт', 12, '', resort,
+      ['', 'MAIKHAO HOTEL 4 *', '', 642666], ['BB', 'Только завтраки', 2424], [14815], [[2, 0, 0]],
+      { currency: 'р', currencyId: 8390, total: early ? '170452' : '171828', priceTypes: [true, true, true, true] },
+      [], 'Есть', [], { externalFlights: { value: true } }, 1];
+    const foreign = row.map((field, i) => i === 5 ? ['Паттайя', 'PHUKET', 14259] : i === 10
+      ? { ...row[10] as object, total: '100000' } : field);
+    const wrongParty = row.map((field, i) => i === 9 ? [[1, 0, 0]] : field);
+    return Response.json({ ...payload, data: [foreign, wrongParty, ...Array(98).fill(row)] });
+  } } });
+  await host.start();
+  await host.sources.runNow();
+  f.setTime('2026-12-14T21:31:00Z');
+  const report = await host.sources.runNow();
+  assert.deepEqual(windows, [['20.02.2027', '11.03.2027'], ['12.03.2027', '31.03.2027']]);
+  assert.equal(report.outcomes['row-outside-resort'], 1);
+  assert.equal(report.outcomes['row-composition-mismatch'], 1);
+  assert.equal(f.scalar('SELECT count(*) FROM parse_results'), 2);
+  assert.equal(f.scalar(`SELECT count(*) FROM parse_results
+    WHERE json_extract(result,'$.candidates[0].terms.destinationId')='HKT'
+      AND json_extract(result,'$.candidates[0].terms.departureDate') IS NULL
+      AND json_extract(result,'$.candidates[0].terms.quote.quotedParty.adults')=2`), 2);
+  await f.until(() => f.scalar('SELECT count(*) FROM projection_results') === 2);
+  assert.equal(f.scalar('SELECT count(*) FROM versions'), 0);
+  assert.equal(f.sends(), 0);
+  await f.openMenu();
+  await f.click('Мои поиски');
+  await f.click(/Пхукет|phuket-family/iu);
+  const results = await f.click('Результаты TEZ');
+  assert.match(results, /2 взрослых, 1 номер[\s\S]*Заезд 2027-03-02 · 12 ноч. · 170452 RUB[\s\S]*Заезд 2027-03-14 · 12 ноч. · 171828 RUB/u);
+  assert.match(results, /не полная цена.*регулярный рейс.*\nhttps:\/\/www\.tez-tour\.com\/hotel\.html\?id=642666/u);
+  await f.openMenu();
+  await f.click('Настройки');
+  const diagnostics = await f.click('Диагностика');
+  assert.match(diagnostics, /2026-12-14 21:31 UTC.*HTTP-попыток: 1.*строк: 100.*проверено: 1/u);
+  assert.match(diagnostics, /170452 RUB/u);
+});
 
 test('TEZ opt-in persists structured rows, fences other source/version pairs and recovers after a failed cycle and restart', async t => {
   const f = fixture(t);

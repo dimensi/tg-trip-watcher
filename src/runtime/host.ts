@@ -11,7 +11,7 @@ import { tezDiagnosticCode } from '../domain/profile';
 import { ownerPrivateGate, type BotOwnerAccess } from '../bot/access';
 import { resolveOperationsSocketPath } from '../ops/socketPath';
 import type { TravelPipeline, TravelPipelineDependencies } from '../services/travelPipeline';
-import type { TravelStore } from '../storage';
+import type { StoredProfile, TravelStore } from '../storage';
 import type { TelegramSourceClient } from '../telegram/sourceAdapter';
 import { telegramSource } from '../telegram/sourceMessage';
 import { createBotRuntimeAttachment, type BotRuntimePorts } from './bot';
@@ -66,6 +66,7 @@ export interface TravelHostOptions<Client extends TelegramSourceClient>
   itinerary: Pick<ItineraryEvidence, 'airport' | 'verify'>;
   manual: Pick<BotRuntimePorts, 'previewManualImport' | 'previewAdmission' | 'importAdmission'>;
   sourceDiagnostics?: () => string;
+  sourceSearchResults?: (profileId: string) => string | undefined;
   llm?: BotRuntimePorts['llm'];
   clock?: () => number;
 }
@@ -174,6 +175,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
   const attachment = createBotRuntimeAttachment(bot, {
     authorization, clock, pipeline: options.pipeline, runInteractive, reportDatabasePath: databasePath, openAiCosts: options.openAiCosts,
     searchAi: options.searchAi, miniApp: options.miniApp, monitoring: (): boolean => lifecycle.health().source.monitoring,
+    sourceSearchResults: options.sourceSearchResults,
     sourceCount: (): number => new Set(desiredChannels().map(alias => alias.toLowerCase().replace(/^@/, ''))).size,
     monitoringText: (): string => {
       const source = lifecycle.health().source;
@@ -403,6 +405,10 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
       listProfiles() {
         const { db, ownerId } = ownerStorage();
         return db.listProfiles(ownerId);
+      },
+      tezIndicativeQuotes(profile: Pick<StoredProfile, 'profileId' | 'revision'>, queries: readonly string[]) {
+        const { db, ownerId } = ownerStorage();
+        return db.listTezIndicativeQuotes(tezFamilyScope(ownerId, profile.profileId, profile.revision), queries);
       },
       tezFamilyQuotes(queryScopes: (profile: import('../domain').SearchProfile) => readonly string[]) {
         const { db, ownerId } = ownerStorage();

@@ -262,7 +262,7 @@ export function decisiveHeading(text: string): boolean {
   const content = stripStage1Bullet(text).replace(inactiveHeading, '');
   return !/^[^\p{L}\p{N}]*\u0000/u.test(content)
     && (commercialHeading(content) || flightComponentHeading(content)
-      || knownRoutes(content)[0]?.index === 0 || startsDirectTitle.test(content));
+      || knownRoutes(content)[0]?.index === 0 || startsDirectTitle.test(content) || packageForCity.test(content));
 }
 
 const packageAssociation = /(?<!\p{L})(?:(?:был[аои]?|будет|является|уже|тоже) +)?(?:(не) +(?:[–—-] +)?(?:(?:был[аои]?|будет|является) +)?(?:ранее +)?)?(?:включ[её]н[аоы]? +в +(?:(?:стоимость|цену) +(?:тура|пакета)|туры?|пакеты?)|вход(?:ит|ят) +в +(?:(?:стоимость|цену) +(?:тура|пакета)|туры?|пакеты?)|в +составе +(?:тура|пакета)|част[ьи] +(?:тура|пакета))(?!\p{L})/giu;
@@ -632,11 +632,15 @@ const namedDestination = /(?<!\p{L})из[ \t]+[\p{L}-]+(?:[ \t]+[\p{L}-]+){0,2}?
 
 const directTitle = /^(?:[^\p{L}\d\n;|•]{0,24})([\p{L}][\p{L} -]{0,63}),[ \t]*\d{1,3}[ \t]+ноч(?:ей|и|ь)(?!\p{L})/dgiu;
 export const startsDirectTitle = new RegExp(directTitle.source, 'iu');
+export const packageForCity = /^[\p{L}][\p{L} -]{0,40} +для +([\p{L}-]+) +на +прямых +рейсах[ \t]*:/iu;
+const audienceOrigin = new RegExp(packageForCity.source, 'dgiu');
+const stayDestination = /\b\d{1,3}[ \t]+ноч(?:ей|и|ь)[ \t]+(?:на|в)[ \t]+([\p{L}-]+)[ \t]+за[ \t]+\d/dgiu;
+const pricedInclusions = /(?<!\p{L})перел[её]т\p{L}*[^\n]*проживани\p{L}*[^\n]*в цене(?!\p{L})/dgiu;
 const directOrigin = /(?:^|[;\n|•])[ \t]*вылет из[ \t]*:[ \t]*#?([\p{L}]+(?:-[\p{L}]+)*)(?!\p{L})/dgiu;
 const directDates = new RegExp(String.raw`(?:^|[;\n|•])[ \t]*даты[ \t]*:[ \t]*(${stage1DateToken})[ \t]*[–—-][ \t]*(${stage1DateToken})`, 'dgiu');
 
 const numberToken = String.raw`(?:\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,5}|\d{1,18})(?:[.,]\d{1,2}(?!\d))?`;
-const currencyToken = String.raw`(?:₽|руб(?:лей|ля|ль|\.)?|RUB|EUR|USD|€|доллар(?:ов|а)?[ \t]+США|евро|THB|AED|CNY|TRY|GBP)`;
+const currencyToken = String.raw`(?:₽|[PР]|руб(?:лей|ля|ль|\.)?|RUB|EUR|USD|€|доллар(?:ов|а)?[ \t]+США|евро|THB|AED|CNY|TRY|GBP)`;
 const horizontal = String.raw`[ \t]`;
 const upperBound = String.raw`(?:до|максимум|не +(?:более|больше|выше|дороже)|в +пределах|up +to|at +most)`;
 const pricePattern = new RegExp(String.raw`(?<![\p{L}\d.,+\-−])(?:(от|${upperBound})${horizontal}+|([≤<])${horizontal}*)?(${numberToken})(?:${horizontal}*(${currencyToken})?${horizontal}*([–—-]|до[ \t]+)${horizontal}*(${numberToken}))?${horizontal}*(${currencyToken})(?![\p{L}\d])`, 'dgiu');
@@ -772,9 +776,9 @@ const transferPattern = /(?<!\p{L})(трансфер включ[её]н|без �
 const bagPattern = /(?<!\p{L})(?:багаж[ \t]*:[ \t]*(\d{1,2})[ \t]+мест(?:о|а)?|(?:без[ \t]+багажа))(?!\p{L})/dgiu;
 const stopsPattern = /(?<!\p{L})(?:без пересадок|прямой рейс|\d{1,2}[ \t]+пересад(?:ка|ки|ок))(?!\p{L})/dgiu;
 const currencyIds: Record<string, string> = {
-  '₽': 'RUB', '€': 'EUR', 'евро': 'EUR',
+  '₽': 'RUB', 'p': 'RUB', 'р': 'RUB', '€': 'EUR', 'евро': 'EUR',
 };
-const basisPattern = /(?:(?<!\p{L})(?:за|на|для)|\/)[ \t]*(взрослого|реб[её]нка|двоих(?: +взрослых)?|двух[ \t]+взрослых|номер|группу)(?!\p{L})/dgiu;
+const basisPattern = /(?:(?<!\p{L})(?:за|на|для)|\/)[ \t]*(взрослого|реб[её]нка|двоих(?: +взрослых)?|двух[ \t]+взрослых|номер|группу)(?!\p{L})|(?<!\p{L})(?:с|за|на)[ \t]+человека(?!\p{L})/dgiu;
 const periodPattern = /(?<!\p{L})(?:за|\/)[ \t]*(ночь|весь срок|весь период|проживание)(?!\p{L})/dgiu;
 const directionPattern = /(?<!\p{L})(туда[ \t]*[-–—]?[ \t]*обратно|в обе стороны|в одну сторону|round[- ]trip|one[- ]way)(?!\p{L})/dgiu;
 const nightPattern = /(?<![\d\-–—.,])(\d{1,3})(?:[ \t]*[-–—][ \t]*\d{1,3})?[ \t]*(?:ночей|ночи|ночь|nights?)(?!\p{L})/dgiu;
@@ -994,7 +998,7 @@ export function cutsStage1Fact(masked: string, start: number, end: number): bool
 
 const basis = (value: string): PriceQuote['basis'] => ({
   kind: /двоих|двух/iu.test(value) ? 'pair' : /номер/iu.test(value) ? 'room'
-    : /группу/iu.test(value) ? 'group' : /реб/iu.test(value) ? 'child' : 'adult',
+    : /группу/iu.test(value) ? 'group' : /реб/iu.test(value) ? 'child' : /человека/iu.test(value) ? 'person' : 'adult',
 });
 
 function quoteAmount(raw: string): PriceQuote['original'] | undefined {
@@ -1195,6 +1199,11 @@ export function parseStage1Scope(message: RawSourceMessage, scope: Scope, saniti
     return facts;
   }
   const origin = places(scope, [originLabel]);
+  const audience = local(audienceOrigin, 1)[0];
+  const stayPlace = local(stayDestination, 1)[0];
+  const inclusionProof = local(pricedInclusions)[0];
+  const prose = audience && place(audience.raw) && stayPlace && place(stayPlace.raw)
+    && inclusionProof && directPrice;
   // In a route heading the first place after the type label is the origin.
   const routeOwnsDestination = !inPackage && (Boolean(route) || type?.value === 'flight' && routeSyntax(body).length > 0);
   const destination = places(scope, routeOwnsDestination ? [destinationLabel, namedDestination] : destinationPatterns)
@@ -1209,12 +1218,17 @@ export function parseStage1Scope(message: RawSourceMessage, scope: Scope, saniti
     origin.push(titledOrigin);
     destination.push(direct);
   }
+  if (prose) {
+    origin.push(audience);
+    destination.push(stayPlace);
+  }
   const hasLocalFacts = priceFacts.length || routes.length || destination.length
     || Object.values(datePatterns).some((pattern) => local(pattern).length);
-  if (!hasLocalFacts || (!type && !direct && (!route || !endpoints.some((fact) => normalizeStage1Geo(fact.raw, 'route'))
+  if (!hasLocalFacts || (!type && !direct && !prose && (!route || !endpoints.some((fact) => normalizeStage1Geo(fact.raw, 'route'))
     || !(separateRouteTicket || priceFacts.length || directions.length || localDates('departureDate').length || localDates('returnDate').length)))) return { issues };
 
   if (type) set('tripType', type.value, type.fact);
+  else if (prose) set('tripType', 'package', inclusionProof, 'flight-and-lodging-in-price');
   else if (direct && directPrice) {
     terms.tripType = 'package';
     evidence.tripType = { state: 'derived', reason: 'direct-package-layout',

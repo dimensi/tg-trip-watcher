@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { SearchProfile } from '../domain';
-import { TEZ_MAPPING_VERSION, TezQuerySchema, type TezQuery, type TezFamilyAccommodation } from '../sources';
+import { TEZ_MAPPING_VERSION, TEZ_PHUKET_REGION, TezQuerySchema, type TezQuery, type TezFamilyAccommodation } from '../sources';
 
 export const tezParserVersion = 'structured:' + TEZ_MAPPING_VERSION;
 const origins = new Map([['MOW', 345], ['LED', 521]]);
 const destinations = new Map([['TR', 1104], ['EG', 5732], ['ES', 5733], ['TH', 12695]]);
 const dayMs = 86_400_000;
+const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
+export const isTezIndicative = (query: TezQuery) => Boolean(query.tourId && query.accommodationId === 2 && !query.familyParty);
 
 export type TezSearchFilters = Pick<TezQuery, 'currency' | 'priceMin' | 'priceMax' | 'hotelClassId' |
   'rAndBId' | 'hotelClassBetter' | 'rAndBBetter'>;
@@ -25,13 +27,12 @@ export function tezQueries(profile: SearchProfile, today: string, filters: TezSe
   const { hard, travelers, rooms } = profile;
   const party = tezFamilyParty(profile);
   const family = party.children > 0;
-  if (rooms.length !== 1 || party.adults < 1 || party.adults > (family ? 4 : 2) || party.children > 2) {
-    return { status: 'unsupported-party' } as const;
-  }
-  if (family && profile.tezFamilyConsent !== true) return { status: 'family-consent-required' } as const;
-  if (family && travelers.some(({ role, age }) => role === 'child' && age.kind !== 'dob')) {
-    return { status: 'family-birth-date-required' } as const;
-  }
+  const partyStatus = rooms.length !== 1 || party.adults < 1 || party.adults > (family ? 4 : 2) || party.children > 2
+    ? 'unsupported-party' : family && profile.tezFamilyConsent !== true ? 'family-consent-required'
+      : family && travelers.some(({ role, age }) => role === 'child' && age.kind !== 'dob')
+        ? 'family-birth-date-required' : undefined;
+  const phuket = hard.destinationIds?.includes('HKT');
+  if (partyStatus && !phuket) return { status: partyStatus } as const;
   if (hard.tripTypes && !hard.tripTypes.includes('package')) return { status: 'unsupported-trip' } as const;
   const after = hard.departureDates?.from;
   const before = hard.departureDates?.to;
@@ -42,32 +43,44 @@ export function tezQueries(profile: SearchProfile, today: string, filters: TezSe
   }
   if (before < today) return { status: 'expired-profile' } as const;
   const start = after < today ? today : after;
-  const windowEnd = new Date(Math.min(Date.parse(before), Date.parse(start) + 19 * dayMs)).toISOString().slice(0, 10);
-  const endNights = Math.min(nightsMax, nightsMin + 8, 540);
   const cityIds = new Set(hard.originIds.map(code => origins.get(code)));
-  const countryIds = new Set(hard.destinationIds.map(code => destinations.get(code)));
-  let clipped = windowEnd !== before || endNights !== nightsMax;
-  const missingOrigin = cityIds.delete(undefined);
-  const missingDestination = countryIds.delete(undefined);
-  if (!cityIds.size || !countryIds.size) return { status: 'unsupported-route' } as const;
+  const routes = new Map(hard.destinationIds.map(code => [code, code === 'HKT' ? 12695 : destinations.get(code)]));
+  let clipped = cityIds.delete(undefined);
+  if (!cityIds.size || ![...routes.values()].some(Boolean)) return { status: 'unsupported-route' } as const;
+  if (nightsMax > 540) return { status: 'unsupported-bounds' } as const;
+  const firstPageEnd = Math.min(Date.parse(before), Date.parse(start) + 19 * dayMs);
   const queries: TezQuery[] = [];
   for (const cityId of cityIds) {
-    for (const countryId of countryIds) {
-      const scopes = family ? accommodations.filter(scope => scope.cityId === cityId && scope.countryId === countryId
+    for (const [destination, countryId] of routes) {
+      if (!countryId) { clipped = true; continue; }
+      const scopes = family && !partyStatus ? accommodations.filter(scope => scope.cityId === cityId && scope.countryId === countryId
         && scope.adults === party.adults && scope.children === party.children) : [];
-      if (family && scopes.length !== 1) {
+      const exact = !partyStatus && (!family || scopes.length === 1);
+      if (!exact && destination !== 'HKT') {
         clipped = true;
         continue;
       }
-      const input = TezQuerySchema.safeParse({
-        ...filters, cityId, countryId, accommodationId: scopes[0]?.accommodationId ?? party.adults,
-        familyParty: family ? party : undefined,
-        after: start, before: windowEnd, nightsMin, nightsMax: endNights,
-      });
-      if (!input.success) return { status: 'unsupported-bounds' } as const;
-      queries.push(input.data);
+      const routeEnd = destination === 'HKT' ? Date.parse(before) : firstPageEnd;
+      const routeNightsMax = destination === 'HKT' ? nightsMax : Math.min(nightsMax, nightsMin + 8);
+      if (routeEnd < Date.parse(before) || routeNightsMax < nightsMax) clipped = true;
+      const firstPage = destination === 'HKT'
+        ? Date.parse(after) + Math.floor((Date.parse(start) - Date.parse(after)) / (20 * dayMs)) * 20 * dayMs
+        : Date.parse(start);
+      for (let time = firstPage; time <= routeEnd; time += 20 * dayMs) {
+        for (let lo = nightsMin; lo <= routeNightsMax; lo += 9) {
+          const input = TezQuerySchema.safeParse({
+            ...filters, cityId, countryId, accommodationId: exact ? scopes[0]?.accommodationId ?? party.adults : 2,
+            familyParty: exact && family ? party : undefined,
+            tourId: destination === 'HKT' ? TEZ_PHUKET_REGION : undefined,
+            after: isoDay(Math.max(time, Date.parse(start))), before: isoDay(Math.min(routeEnd, time + 19 * dayMs)),
+            nightsMin: lo, nightsMax: Math.min(routeNightsMax, lo + 8),
+          });
+          if (!input.success) return { status: 'unsupported-bounds' } as const;
+          queries.push(input.data);
+        }
+      }
     }
   }
   if (!queries.length) return { status: 'family-accommodation-unsupported' } as const;
-  return { status: 'planned', queries, clipped: clipped || missingOrigin || missingDestination } as const;
+  return { status: 'planned', queries, clipped } as const;
 }

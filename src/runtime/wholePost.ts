@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { OfferCandidateSchema, type EvidenceLocator, type OfferCandidate, type PriceQuote, type RawSourceMessage } from '../domain';
 import { isEligibleInlineUrl, scanInlineLinks } from '../domain/inlineLinks';
 import { resolveStage1Date, stage1DateToken, stage1NextDay } from '../parser/stage1Dates';
+import { packageForCity, readScopedPrice } from '../parser/stage1Local';
 import { normalizeStage1Geo } from '../parser/stage1Vocabulary';
 import type { OpenAiCosts } from '../reports/openAiCosts';
 import type { RevisionParser } from '../services/travelPorts';
@@ -37,10 +38,12 @@ const instruction = [
   'first and last are existing line IDs delimiting this variant, including its own booking link; line IDs are the keys (T1, C1 etc).',
   'Give every non-null field a line ID and brief verbatim excerpt from that line. Only origin/destination/dates/nights may cite a shared header.',
   'For origin/destination, value is the place name as printed (no labels or hashtags). For start/end, value is ISO using publishedAt local date.',
+  'A package heading like «Азия для Петербурга на прямых рейсах» gives the departure city. «Вылет 15 декабря» gives a departure.',
   'Dates: package departure and explicit return, flight departure/return, hotel check-in/out. Do not call a stay end a return flight.',
   'Nights: value is the written integer. Price: use digit strings without separators except decimal dot, ISO currency, exact/from/range, and the original unit.',
   'For «с человека» use person, never adult. Use exact unless an explicit lower bound or continuous range is written. Never scale or assume party totals.',
   'A price excerpt must include the currency; include the unit and from/range qualifier if there. No currency inference. Distinct amounts for separate dates are separate offers.',
+  'Russian price suffixes ₽, р and Latin P after the digits (e.g. «Цена: 69800P») denote RUB, not a price unit.',
   'link is the applicable booking placeholder such as [L1], or null. Do not assign contact, general catalog, giveaway, or other variants’ links.',
 ].join(' ');
 
@@ -113,7 +116,7 @@ export function prepareWholePost(message: RawSourceMessage) {
 }
 
 const currencyMarks: Readonly<Record<string, RegExp>> = {
-  RUB: /₽|(?<!\p{L})(?:rub|руб(?:лей|ля|ль)?)(?!\p{L})/iu,
+  RUB: /₽|(?<!\p{L})(?:rub|руб(?:лей|ля|ль)?|[PР])(?!\p{L})/iu,
   USD: /(?<!\p{L})(?:usd|доллар(?:ов|а)? сша)(?!\p{L})/iu,
   EUR: /€|(?<!\p{L})(?:eur|евро)(?!\p{L})/iu,
   THB: /฿|(?<!\p{L})thb(?!\p{L})/iu,
@@ -133,6 +136,7 @@ const units: readonly [Exclude<PriceQuote['basis']['kind'], 'unknown' | 'specifi
 const numberToken = /(?<![\d.,])(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?(?!\d)/gu;
 const decimals = (s: string) => s.replace(/\s/gu, '').replace(',', '.').replace(/^0+(?=\d)/u, '');
 const dated = new RegExp(stage1DateToken, 'giu');
+const markedDeparture = new RegExp(String.raw`^\s*(?:дата вылета|вылет)\s*:?\s*(${stage1DateToken})`, 'iu');
 
 export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<typeof prepareWholePost>, reply: ChatCompletion) {
   const choice = reply.choices[0];
@@ -194,8 +198,13 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
     if (!type) continue;
     const terms: OfferCandidate['terms'] = { tripType: data.tripType };
     const facts: OfferCandidate['evidence'] = { tripType: type };
+    const audience = data.tripType === 'package'
+      ? [...lines].flatMap(([line, value]) => {
+        const match = allowed(line, true) && packageForCity.exec(value.text);
+        return match ? [{ line, value: match[1], excerpt: match[1] }] : [];
+      }) : [];
     for (const key of ['origin', 'destination'] as const) {
-      const geo = value.safeParse(data[key]);
+      const geo = value.safeParse(key === 'origin' && data.origin == null && audience.length === 1 ? audience[0] : data[key]);
       const name = geo.success && geo.data.value.replace(/^#/u, '');
       const place = name && normalizeStage1Geo(name, 'route');
       if (!geo.success || !place) { if (data[key] != null) lostFields++; continue; }
@@ -208,7 +217,8 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
           const local = normalizeStage1Geo(candidate, 'route');
           if (local?.id !== place.id || local.airport !== place.airport) return [];
           const left = line.text.slice(0, token.index);
-          const origin = /(?:^|\s)(?:из|откуда)\s*:?\s*#?$/iu.test(left);
+          const origin = /(?:^|\s)(?:из|откуда)\s*:?\s*#?$/iu.test(left)
+            || audience.some(item => item.line === id && item.value.toLowerCase() === candidate.toLowerCase());
           const heading = !/[\p{L}\p{N}]/u.test(left) || /(?:^|\s)(?:в|на)\s+#?$/iu.test(left);
           if (key === 'origin' && !origin || key === 'destination' && (origin
             || (order.indexOf(id) < first || order.indexOf(id) > last) && !heading)) return [];
@@ -227,9 +237,15 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
       if (place.airport) { terms[airport] = place.airport; facts[airport] = proof; }
     }
     const publication = message.postedAt.slice(0, 10);
+    const departures = [...lines].flatMap(([line, entry]) => {
+      const match = allowed(line, false) && markedDeparture.exec(entry.text);
+      const normalized = match && resolveStage1Date(match[1], publication);
+      return normalized ? [{ line, excerpt: match[1], value: normalized.value }] : [];
+    });
     let lower = publication;
     for (const key of ['start', 'end'] as const) {
-      const date = value.safeParse(data[key]);
+      const date = value.safeParse(key === 'start' && data.tripType !== 'hotel' && !data.start && departures.length === 1
+        ? departures[0] : data[key]);
       const proof = date.success && fact(date.data);
       const locator = proof ? proof.locators[0] : undefined;
       const source = locator?.kind === 'text' && prepared.fields[locator.field].original;
@@ -281,6 +297,30 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
             && evidence(located.field, located.unit.start, located.unit.end) };
           else delete terms.quote;
         }
+      }
+    }
+    if (!terms.quote && !data.price && data.tripType === 'package') {
+      const prices = [...lines].flatMap(([id, line]) => {
+        if (!allowed(id, false)) return [];
+        const field = prepared.fields[line.field];
+        const markedPrice = /^\s*цена\s*:\s*\d+[ \t]*[PР]\s*$/iu.test(line.text);
+        const marks = markedPrice ? /\d+[ \t]*[PР]/giu
+          : audience.length === 1 ? /\b\d[\d \u00a0\u202f]*[ \t]+рублей(?!\p{L})/giu : undefined;
+        return marks ? [...line.text.matchAll(marks)].flatMap(match => {
+          const start = field.offset(line.start + match.index);
+          const end = field.offset(line.start + match.index + match[0].length);
+          const price = readScopedPrice(field.original, { start, end });
+          const proof = evidence(line.field, start, end);
+          const basis = price?.unitSpan && evidence(line.field, price.unitSpan.start, price.unitSpan.end);
+          return price && proof && (markedPrice || price.unit?.kind === 'person' && basis)
+            ? [{ price, proof, basis }] : [];
+        }) : [];
+      });
+      if (prices.length === 1) {
+        const { price, proof, basis } = prices[0];
+        terms.quote = { original: price.amount, basis: price.unit ?? { kind: 'unknown' }, certainty: 'observed', period: 'unknown',
+          flightDirection: 'unknown', eligibility: { kind: 'unknown' }, feeCoverage: 'unknown', supplements: [] };
+        quoteEvidence = { original: proof, basis };
       }
     }
     if (!terms.quote && data.price != null) lostFields++;

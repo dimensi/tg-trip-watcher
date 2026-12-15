@@ -117,6 +117,7 @@ interface TravelHome {
   monitoring(): boolean;
   monitoringText?(): string;
   sourceCount?(): number;
+  sourceSearchResults?(profileId: string): string | undefined;
   costs(): string;
   searchAi?: SearchAi;
   webApp?: string;
@@ -618,12 +619,16 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const saved = await ports.profiles.get(actor, id);
     if (!saved) return screen(ctx, actor, 'Поиск уже недоступен.', [[profilesButton, menuButton]]);
     const draft = editProfile(saved, false);
+    const sourceResults = travel?.sourceSearchResults?.(id);
     await screen(ctx, actor, shortened(describeProfile(draft), 6500), [
       [[travel ? 'Изменить параметры' : 'Изменить', (c, a) => editor(c, a, draft)], ['Копировать', (c, a) => editor(c, a, editProfile(saved, true))]],
       [[saved.enabled ? 'Выключить' : 'Включить', (c, a) => profilePreview(c, a, {
         ...draft, value: { ...draft.value, enabled: !saved.enabled },
       })]],
       ...(travel?.searchAi ? [[['Ключевые слова',(c,a) => keywords(c,a,saved.profile.id)] as Button<C>]] : []),
+      ...(sourceResults ? [[['Результаты TEZ', (c, a) => screen(c, a,
+        travel?.sourceSearchResults?.(id) ?? 'Результаты TEZ недоступны.',
+        [[['К поиску', (cc, aa) => profileDetails(cc, aa, id)], menuButton]])] as Button<C>]] : []),
       [profilesButton, menuButton],
     ]);
   }

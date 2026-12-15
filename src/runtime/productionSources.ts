@@ -45,7 +45,8 @@ export function readProductionSources(env: Settings): TravelSourcesOptions {
     throw new Error('Invalid TRIP_TEZ_FAMILY_ACCOMMODATIONS');
   }
   const { currency, priceMin, priceMax, hotelClassId, rAndBId } = parsed.data;
-  return { cbr, intervalMs, tez: { enabled: true, filters: { currency, priceMin, priceMax, hotelClassId, rAndBId },
+  return { cbr, intervalMs, tez: { enabled: true, filters: { currency, priceMin, priceMax, hotelClassId, rAndBId,
+    hotelClassBetter: true, rAndBBetter: true },
     ...(familyAccommodations.length && { familyAccommodations }),
     maxSearches: number(env, 'TRIP_TEZ_MAX_SEARCHES', 4) } };
 }

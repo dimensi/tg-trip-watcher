@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import type { ChatCompletion, ChatCompletionCreateParamsNonStreaming } from 'openai/resources/chat/completions';
 import { z } from 'zod';
-import { OfferCandidateSchema, type EvidenceLocator, type OfferCandidate, type PriceQuote, type RawSourceMessage } from '../domain';
+import { keywordLocalVersion, OfferCandidateSchema, type EvidenceLocator, type OfferCandidate, type PriceQuote, type RawSourceMessage } from '../domain';
 import { isEligibleInlineUrl, scanInlineLinks } from '../domain/inlineLinks';
 import { resolveStage1Date, stage1DateToken, stage1NextDay } from '../parser/stage1Dates';
 import { packageForCity, readScopedPrice } from '../parser/stage1Local';
@@ -9,7 +9,7 @@ import { normalizeStage1Geo } from '../parser/stage1Vocabulary';
 import type { OpenAiCosts } from '../reports/openAiCosts';
 import type { RevisionParser } from '../services/travelPorts';
 
-export const WHOLE_POST_VERSION = 'openai-whole-post-v2';
+export const WHOLE_POST_VERSION = 'openai-whole-post-v3';
 const maxCompletion = 2000;
 const maxInput = 16_000;
 const excerpt = z.strictObject({ line: z.string(), excerpt: z.string() });
@@ -23,11 +23,13 @@ const shape = {
   first: z.string(), last: z.string(), tripType: z.enum(['package', 'flight', 'hotel']),
   origin: value.nullable(), destination: value.nullable(), start: value.nullable(),
   end: value.nullable(), nights: nights.nullable(), price: priceSchema.nullable(), link: z.string().nullable(),
+  hotelStars: nights.nullable(), checkedBags: nights.nullable(), flightStops: nights.nullable(),
 };
 const row = z.strictObject(shape);
 const localRow = row.extend({
   origin: z.unknown(), destination: z.unknown(), start: z.unknown(), end: z.unknown(),
   nights: z.unknown(), price: z.unknown(), link: z.unknown(),
+  hotelStars: z.unknown().optional(), checkedBags: z.unknown().optional(), flightStops: z.unknown().optional(),
 });
 const wire = z.toJSONSchema(z.strictObject({ offers: z.array(row) }), { target: 'draft-7' });
 delete wire.$schema;
@@ -45,6 +47,7 @@ const instruction = [
   'A price excerpt must include the currency; include the unit and from/range qualifier if there. No currency inference. Distinct amounts for separate dates are separate offers.',
   'Russian price suffixes ₽, р and Latin P after the digits (e.g. «Цена: 69800P») denote RUB, not a price unit.',
   'link is the applicable booking placeholder such as [L1], or null. Do not assign contact, general catalog, giveaway, or other variants’ links.',
+  'hotelStars, checkedBags and flightStops are numeric facts stated inside this variant only. Never borrow from nearby variants or shared copy. Use 0 for explicitly no checked baggage or all flights direct, null for unspecified, conflicting, or directional-only facts. Baggage weight or hand luggage is not a checked bag count.',
 ].join(' ');
 
 type Field = 'text' | 'caption';
@@ -137,6 +140,11 @@ const numberToken = /(?<![\d.,])(?:[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:
 const decimals = (s: string) => s.replace(/\s/gu, '').replace(',', '.').replace(/^0+(?=\d)/u, '');
 const dated = new RegExp(stage1DateToken, 'giu');
 const markedDeparture = new RegExp(String.raw`^\s*(?:дата вылета|вылет)\s*:?\s*(${stage1DateToken})`, 'iu');
+const variantFacts = {
+  hotelStars: /(?<![\p{L}\d])([1-5])\s*(?:зв[её]зд(?:ы|а)?(?!\p{L})|[★⭐*](?![★⭐*\d]))/giu,
+  checkedBags: /(?<![\p{L}\d])(?:багаж\s*:\s*(\d{1,2})[ \t]+мест(?:о|а)?|(\d{1,2})[ \t]+мест(?:о|а)?[ \t]+багажа|без[ \t]+багажа)(?!\p{L})/giu,
+  flightStops: /(?<![\p{L}\d])(?:(\d{1,2})[ \t]+пересад(?:ка|ки|ок)|с[ \t]+одной[ \t]+пересадкой|с[ \t]+пересадкой|без[ \t]+пересадок|прям(?:ой|ые|ых|ом)[ \t]+рейс(?:ы|ов|е|ах)?)(?!\p{L})/giu,
+};
 
 export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<typeof prepareWholePost>, reply: ChatCompletion) {
   const choice = reply.choices[0];
@@ -161,7 +169,8 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
   for (const { data, first, last } of rows) {
     function allowed(id: string, shared: boolean) {
       const index = order.indexOf(id);
-      return index >= 0 && !rows.some(other => other.first > first && index >= other.first && index <= other.last)
+      return index >= 0 && !rows.some(other => other.data !== data && (!shared || other.first > first)
+        && index >= other.first && index <= other.last)
         && (index >= first && index <= last || shared && (index < header || index > footerStart));
     }
     function fact(raw: unknown, shared = true) {
@@ -198,6 +207,34 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
     if (!type) continue;
     const terms: OfferCandidate['terms'] = { tripType: data.tripType };
     const facts: OfferCandidate['evidence'] = { tripType: type };
+    for (const key of ['hotelStars', 'checkedBags', 'flightStops'] as const) {
+      if (data[key] == null) continue;
+      const stated = nights.safeParse(data[key]);
+      const proof = stated.success && fact(stated.data, false);
+      const observed = [...lines].flatMap(([id, line]) => {
+        const index = order.indexOf(id);
+        if (index < first || index > last || rows.some(other => other.data !== data && index >= other.first && index <= other.last)) return [];
+        const source = prepared.fields[line.field];
+        return [...line.text.matchAll(variantFacts[key])].flatMap(match => {
+          const before = line.text.slice(0, match.index);
+          if (/(?:^|[^\p{L}])(?:не|кроме|до|от|или|либо|ручная кладь|доплата)\s*[:–—-]?\s*$/iu.test(before)) return [];
+          if (key === 'flightStops' && /(?<!\p{L})(?:туда|обратно|обратн\p{L}*|в одну сторону|по желанию)(?!\p{L})/iu.test(line.text)) return [];
+          const start = source.offset(line.start + match.index);
+          const end = source.offset(line.start + match.index + match[0].length);
+          return evidence(line.field, start, end)
+            ? [{ field: line.field, start, end, value: Number(match[1] ?? match[2] ?? /^с\s/iu.test(match[0])) }] : [];
+        });
+      });
+      const cited = proof && proof.locators[0];
+      if (!stated.success || !cited || (key === 'hotelStars' ? data.tripType === 'flight' : data.tripType === 'hotel')
+        || !observed.length || observed.some(item => item.value !== stated.data.value)
+        || !observed.some(item => item.field === cited.field && item.start >= cited.span.start && item.end <= cited.span.end)) {
+        lostFields++;
+        continue;
+      }
+      terms[key] = stated.data.value;
+      facts[key] = proof;
+    }
     const audience = data.tripType === 'package'
       ? [...lines].flatMap(([line, value]) => {
         const match = allowed(line, true) && packageForCity.exec(value.text);
@@ -402,7 +439,8 @@ export function wholePostParser(fallback: RevisionParser, authorize: (message: R
       const local = approved && !context.signal.aborted && skip?.test([message.text, message.caption].filter(Boolean).join('\n'));
       if (!approved || local) {
         const parsed = await (local && skip ? skip.local : fallback).parse(message, context);
-        return parsed.status === 'result' ? { ...parsed, result: { ...parsed.result, parserVersion: WHOLE_POST_VERSION } } : parsed;
+        return parsed.status === 'result' ? { ...parsed, result: { ...parsed.result,
+          parserVersion: local ? keywordLocalVersion(WHOLE_POST_VERSION) : WHOLE_POST_VERSION } } : parsed;
       }
       const prepared = prepareWholePost(message);
       if (prepared.input > maxInput) return { status: 'retry', reason: 'parser-degraded' };

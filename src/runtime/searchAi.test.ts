@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatCompletion } from 'openai/resources/chat/completions';
-import { openSearchAi } from './searchAi';
+import { openSearchAi, searchDraftChoice } from './searchAi';
+import { describeProfile } from '../bot/ux/profile';
+import type { RawSourceMessage } from '../domain';
 
 const reply = (value: unknown) => ({
   choices: [{ finish_reason:'stop', message:{content:JSON.stringify(value)} }],
@@ -14,7 +16,7 @@ test('known geographic mismatch skips paid extraction, unknown and broad searche
     requests++;
     assert.equal(request.messages[1].content,'["TH"]');
     return reply({ keywords:['Таиланд','Патайя','Thai vacation'] });
-  });
+  }, undefined, message => message.revision.post.peerId === '-10017');
   t.after(() => ai.close());
   const first = { owner:'owner',id:'family',destinations:['TH'] };
   ai.setActive(() => [first]);
@@ -33,4 +35,51 @@ test('known geographic mismatch skips paid extraction, unknown and broad searche
   assert.equal(ai.skipped(),1);
   await ai.sync();
   assert.equal(requests,1);
+  ai.setActive(() => [first]);
+  ai.replayChanged(() => assert.fail('Startup must not replay saved posts'));
+  const off = { owner: 'owner', id: 'no-notifications', destinations: ['TR'], keywords: false };
+  ai.set(off.owner, off.id, off.destinations, ['Анталья']);
+  function saved(text: string, peerId: string): RawSourceMessage {
+    return { text, postedAt: '2026-12-15T12:00:00Z', observedAt: '2026-12-15T12:00:00Z', entities: [], links: [],
+      revision: { post: { source: 'telegram.mtproto', peerId, messageId: '1' }, contentHash: 'a'.repeat(64) } };
+  }
+  let active = [first];
+  ai.setActive(() => active);
+  active = [off];
+  ai.replayChanged(relevant => {
+    assert.equal(relevant(saved('Анталья', '-10017')), true);
+    assert.equal(relevant(saved('Анталья', '-10018')), false);
+    assert.equal(relevant(saved('Пхукет', '-10017')), false);
+  });
+  assert.equal(ai.shouldSkip('Анталья'), false);
+  assert.equal(ai.shouldSkip('Пхукет'), true);
+  ai.replayChanged(() => assert.fail('Unchanged profile scope must not replay'));
+
+  const now = new Date('2026-12-15T12:00:00Z');
+  const extracted = {
+    origins: ['LED'], destinations: ['TH'], year: 2027, minNights: 14, maxNights: 14,
+    durationEvidence: '14 ночей', direct: 'required' as const,
+    parties: [{ adults: 4, children: 1, rooms: 2 }], clarifications: ['rooms' as const],
+  };
+  const familyRequest = 'Из Петербурга в Таиланд в марте или апреле 2027, 2 взрослых и младенец, плюс родители, 14 ночей, бюджет 350000 рублей, только прямой рейс.';
+  const [family] = searchDraftChoice(familyRequest, extracted, now);
+  assert.deepEqual(family.draft.value.profile.hard, {
+    originIds: ['LED'], destinationIds: ['TH'], departureDates: { from: '2027-03-01', to: '2027-04-30' },
+    nights: { min: 14, max: 14 }, totalBudget: { amount: '350000', currency: 'RUB' }, maxFlightStops: 0,
+  });
+  assert.deepEqual(family.draft.pendingParty, { adults: 4, children: 1 });
+  assert.equal(family.rooms, 2);
+  assert.equal(family.infants, 1);
+  assert.match(describeProfile(family.draft), /Подтвердите число номеров/u);
+  const [partial] = searchDraftChoice(familyRequest, { ...extracted, parties: [{ adults: 2, children: 1, rooms: 1 }] }, now);
+  assert.deepEqual(partial.draft.pendingParty, family.draft.pendingParty);
+  assert.equal(partial.rooms, 2);
+  const [uncertain] = searchDraftChoice('В Таиланд в марте или мае 2027, бюджет 350 тысяч, пусть будут родители или дети.',
+    { ...extracted, parties: [], clarifications: ['party'] }, now);
+  assert.equal(uncertain.draft.pendingParty, undefined);
+  assert.deepEqual(uncertain.draft.value.profile.hard, {
+    originIds: undefined, destinationIds: ['TH'], departureDates: undefined, nights: undefined, totalBudget: undefined,
+  });
+  assert.deepEqual(uncertain.draft.clarifications,
+    ['Уточните, кто едет.', 'Уточните даты вылета.', 'Уточните общий бюджет и валюту.']);
 });

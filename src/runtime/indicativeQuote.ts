@@ -1,11 +1,13 @@
 import { instant } from '../domain/common';
-import { resolvesEvidenceLocator, sourceRevisionKey, type AttributedCandidate } from '../domain';
+import { keywordLocalVersion, resolvesEvidenceLocator, sourceRevisionKey, type AttributedCandidate } from '../domain';
 import { STAGE1_PARSER_VERSION } from '../parser/stage1';
 import { WHOLE_POST_VERSION } from './wholePost';
 import { indicativeTerms } from './indicativeTerms';
 import type { MatchingDependencies } from './matching';
 
 type Reader = NonNullable<MatchingDependencies['readIndicative']>;
+const eligibleParsers = [STAGE1_PARSER_VERSION, 'openai-whole-post-v1', 'openai-whole-post-v2', WHOLE_POST_VERSION,
+  keywordLocalVersion(WHOLE_POST_VERSION)];
 
 const childPriceByRequest = /(?<!\p{L})(?:цен[ау]|стоимость|тариф)\s+(?:для|на|за)\s+(?:реб[её]нка|детей)\s*[:–—-]?\s*(?:уточня(?:йте|ется)|по запросу)(?!\p{L})|(?<!\p{L})детск(?:ая цена|ий тариф)\s*[:–—-]?\s*(?:уточня(?:йте|ется)|по запросу)(?!\p{L})/iu;
 
@@ -21,7 +23,7 @@ export function readIndicativeQuote(
   if (profile.kind !== 'native') return;
   if (offer.contributions.length !== 1) {
     return offer.contributions.some(({ ref, candidate }) => ref.revision.post.source === 'telegram.mtproto'
-      && [STAGE1_PARSER_VERSION, 'openai-whole-post-v1', WHOLE_POST_VERSION].includes(ref.parserVersion) && candidate.terms.quote
+      && eligibleParsers.includes(ref.parserVersion) && candidate.terms.quote
       && candidate.terms.quote.basis.kind !== 'unknown') ? 'unresolved' : undefined;
   }
   const committed = storage.resolveVariantCandidate(offer, 0);
@@ -29,7 +31,7 @@ export function readIndicativeQuote(
   const { source, storageRef } = committed;
   const { source: provider, peerId, messageId } = storageRef.revision.post;
   if (provider !== 'telegram.mtproto' || !/^-100[1-9]\d*$/u.test(peerId) || !/^[1-9]\d*$/u.test(messageId)
-    || ![STAGE1_PARSER_VERSION, 'openai-whole-post-v1', WHOLE_POST_VERSION].includes(storageRef.parserVersion)) return;
+    || !eligibleParsers.includes(storageRef.parserVersion)) return;
   const { terms, quoteEvidence } = source.candidate;
   const quote = terms.quote;
   if (!quote) return;
@@ -38,7 +40,7 @@ export function readIndicativeQuote(
   const key = sourceRevisionKey(storageRef.revision);
   const result = storage.getParseResult(key, storageRef.parserVersion);
   const original = quoteEvidence?.original.locators[0];
-  if (!result || result.status === 'retryable-failure' || result.candidates.length !== 1 || original?.kind !== 'text') {
+  if (!result || result.status === 'retryable-failure' || original?.kind !== 'text') {
     return scoped ? 'unresolved' : undefined;
   }
   const captures = storage.listRawObservations(key, 64);
@@ -54,9 +56,40 @@ export function readIndicativeQuote(
   const children = travelers.length - adults;
   const start = terms.tripType === 'hotel' ? terms.checkInDate : terms.departureDate;
   const earliest = [start, terms.checkInDate].filter(day => day !== undefined).sort()[0];
-  const conditions = indicativeTerms(text, original.span.end, capture.postedAt, earliest, profile.profile, children, adults);
+  const multi = result.candidates.length > 1;
+  const bounds = source.candidate.evidence.tripType?.locators[0];
+  const inBounds = (locator: typeof original): boolean => bounds?.kind === 'text' && locator.field === bounds.field
+    && bounds.span.start <= locator.span.start && bounds.span.end >= locator.span.end;
+  if (multi && (!storageRef.parserVersion.startsWith('openai-whole-post-') || bounds?.kind !== 'text'
+    || !quoteEvidence?.original.locators.every(locator => locator.kind === 'text' && inBounds(locator))
+    || result.candidates.some((other, index) => {
+      if (index === storageRef.candidateIndex) return false;
+      const adjacent = other.evidence.tripType?.locators[0];
+      return adjacent?.kind !== 'text' || adjacent.field === bounds.field
+        && adjacent.span.start < bounds.span.end && bounds.span.start < adjacent.span.end;
+    }))) {
+    return scoped || profile.profile.hard.totalBudget ? 'unresolved' : undefined;
+  }
+  const offset = multi && bounds?.kind === 'text' ? bounds.span.start : 0;
+  const variant = multi && bounds?.kind === 'text' ? text.slice(offset, bounds.span.end) : text;
+  const conditions = indicativeTerms(variant, original.span.end - offset, capture.postedAt, earliest, profile.profile, children, adults);
   if (conditions.incompatible || (conditions.cutoff && Date.parse(conditions.cutoff) <= Date.parse(asOf))) return 'incompatible';
   const unresolvedTerms = conditions.unresolved || quote.eligibility.kind === 'conditional';
+  const postUrl = `https://t.me/c/${peerId.slice(4)}/${messageId}`;
+  const cutoff = instant.safeParse(start && earliest + 'T00:00:00Z');
+  if (cutoff.success && Date.parse(cutoff.data) <= Date.parse(asOf)) return 'incompatible';
+  const validUntil = cutoff.success ? conditions.cutoff && conditions.cutoff < cutoff.data ? conditions.cutoff : cutoff.data : undefined;
+  const basis = quoteEvidence?.basis?.locators[0];
+  const group = quote.basis.kind === 'group' && basis?.kind === 'text' && basis.field === original.field
+    && (!multi || inBounds(basis)) && resolvesEvidenceLocator(basis, capture) ? groupTail.exec(variant.slice(basis.span.end - offset)) : null;
+  const attachedParty = group ? { adults: Number(group[1]), children: Number(group[2]) } : undefined;
+  const exactParty = quote.basis.kind === 'specified-party' ? quote.basis : quote.quotedParty ?? attachedParty;
+  if (exactParty && (exactParty.adults !== adults || exactParty.children !== children)) return 'incompatible';
+  if ((multi || !scoped) && profile.profile.hard.totalBudget && validUntil && quote.certainty === 'observed'
+    && quote.original.kind !== 'unknown' && quoteEvidence?.original.state === 'observed') {
+    return { reason: scoped ? 'multi-offer-post' : 'unknown-price-basis', quote, validUntil, postUrl };
+  }
+  if (multi) return scoped ? 'unresolved' : undefined;
   if (!scoped) {
     return unresolvedTerms || conditions.cutoff || unboundScope.test(text.slice(original.span.end)) ? 'unresolved' : undefined;
   }
@@ -65,21 +98,11 @@ export function readIndicativeQuote(
     || (result.status === 'partial' && result.issues.some(issue =>
       /contradict|conflict|unresolved-(?:price|flight-direction|basis|period)|invalid-price/u.test(issue)))) return 'unresolved';
 
-  const basis = quoteEvidence.basis.locators[0];
-  const group = quote.basis.kind === 'group' && basis?.kind === 'text' && basis.field === original.field
-    && resolvesEvidenceLocator(basis, capture) ? groupTail.exec(text.slice(basis.span.end)) : null;
-  const attachedParty = group ? { adults: Number(group[1]), children: Number(group[2]) } : undefined;
-  const exactParty = quote.basis.kind === 'specified-party' ? quote.basis
-    : quote.basis.kind === 'group' ? quote.quotedParty ?? attachedParty : undefined;
-  if (exactParty && (exactParty.adults !== adults || exactParty.children !== children)) return 'incompatible';
   if (unresolvedTerms) return 'unresolved';
   if (!exactParty && !((quote.basis.kind === 'adult' || quote.basis.kind === 'person') && adults >= 1 || quote.basis.kind === 'pair' && adults >= 2
     || quote.basis.kind === 'room' && rooms.length >= 1)) return 'unresolved';
 
-  const cutoff = instant.safeParse(start && earliest + 'T00:00:00Z');
-  if (!cutoff.success) return 'unresolved';
-  if (Date.parse(cutoff.data) <= Date.parse(asOf)) return 'incompatible';
-  const validUntil = conditions.cutoff && conditions.cutoff < cutoff.data ? conditions.cutoff : cutoff.data;
+  if (!validUntil) return 'unresolved';
   // A party and period state what the supplier priced. Applicable occupancy and
   // an attributable household lower bound still come from strict pricing evidence.
   const displayed = attachedParty
@@ -90,5 +113,5 @@ export function readIndicativeQuote(
   const priceTail = text.slice(original.span.end, priceLineEnd < 0 ? undefined : priceLineEnd);
   return { quote: displayed, validUntil, childPriceUnresolved,
     ...(childPriceUnresolved && childPriceByRequest.test(priceTail) ? { sourceChildPriceUnresolved: true as const } : {}),
-    postUrl: `https://t.me/c/${peerId.slice(4)}/${messageId}` };
+    postUrl };
 }

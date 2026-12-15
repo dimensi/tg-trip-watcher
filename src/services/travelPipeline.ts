@@ -3,7 +3,7 @@ import { instant } from '../domain/common';
 import type { DeliveryOutcome } from '../domain/delivery';
 import { RawSourceMessageSchema, sourceRevisionKey, type RawSourceMessage } from '../domain/ingestion';
 import { DealScoreSchema, OfferMatchSchema } from '../domain/matching';
-import { ParseResultSchema, type ParseResult } from '../domain/parsing';
+import { isKeywordLocalVersion, keywordLocalVersion, ParseResultSchema, type ParseResult } from '../domain/parsing';
 import { SearchProfileSchema } from '../domain/profile';
 import { projectParse, verifyParseEvidence } from './travelProjection';
 import { deferQuiet, scheduleNotification } from './travelSchedule';
@@ -83,7 +83,8 @@ const evaluationEnvelope = z.strictObject({
 const structuredNamespace = /^structured:[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 function validIdentity(result: ParseResult, message: RawSourceMessage, parserVersion: string): boolean {
-  return result.parserVersion === parserVersion && sourceRevisionKey(result.revision) === sourceRevisionKey(message.revision);
+  return (result.parserVersion === parserVersion || result.parserVersion === keywordLocalVersion(parserVersion))
+    && sourceRevisionKey(result.revision) === sourceRevisionKey(message.revision);
 }
 
 function freezePayload<T>(value: T): T {
@@ -373,7 +374,8 @@ export class TravelPipeline {
     if (match.profileId !== input.profileId || match.versionId !== input.offer.versionId) throw new Error('Invalid evaluation');
     const now = this.clock();
     const policy = input.profile;
-    const canNotify = match.status === 'eligible' || (match.indicative && policy.profile.showPotentialOffers === true);
+    const canNotify = !input.offer.contributions.some(({ ref }) => isKeywordLocalVersion(ref.parserVersion))
+      && (match.status === 'eligible' || (match.indicative && policy.profile.showPotentialOffers === true));
     const intent = canNotify ? scheduleNotification(policy.profile.notifications, match.indicative || comparisonIncomplete || policy.preferences?.instantExceptionalDeals === false
         ? { status: 'incomparable' } : drop, now)
       : undefined;

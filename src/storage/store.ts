@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   AttributedCandidateSchema, DealScoreSchema, DeliveryOutcomeSchema, FxProvenanceSchema, HistoryCommitSchema,
   OfferMatchSchema, OfferVersionSchema, ParseResultSchema, PriceObservationSchema, RawSourceMessageSchema,
-  SearchProfileSchema, candidateOfferKey, orderSourceRevisions, resolvesEvidenceLocator, sourceRevisionKey,
+  SearchProfileSchema, candidateOfferKey, keywordLocalVersion, orderSourceRevisions, resolvesEvidenceLocator, sourceRevisionKey,
   type CandidateRef, type EvidenceLocator, type AttributedCandidate, type DealScore, type OfferMatch, type DeliveryLease, type DeliveryOutcome, type HistoryCommit, type OfferVersion,
   type SearchProfile, type FxProvenance, type ParseResult, type PriceObservation, type RawSourceMessage, type SourcePostId,
 } from '../domain';
@@ -221,6 +221,27 @@ export class TravelStore {
 
   private activeTextParser(): string | undefined {
     return this.get<{ parser: string }>('SELECT parser FROM runtime_text_parser WHERE singleton=1')?.parser;
+  }
+
+  public replayKeywordSkipped(relevant: (message: RawSourceMessage) => boolean): number {
+    return this.write((now) => {
+      const parser = this.activeTextParser();
+      if (!parser) return 0;
+      const rows = this.all<{ key: string; message: string }>(`
+        SELECT i.key,i.message FROM parse_results r
+        JOIN inbox i ON i.key=r.revision JOIN post_heads h ON h.revision=i.key AND h.conflict IS NULL
+        WHERE r.parser=? AND i.created>=?
+          AND NOT EXISTS (SELECT 1 FROM parse_results p WHERE p.revision=i.key AND (p.parser=? OR p.parser GLOB 'structured:*'))
+        ORDER BY i.created DESC,i.key LIMIT 100`, keywordLocalVersion(parser), now - 30 * 86_400_000, parser);
+      let queued = 0;
+      for (const row of rows) {
+        if (!relevant(decode<RawSourceMessage>(row.message))) continue;
+        queued += this.run(`UPDATE jobs SET state='pending',run_after=? WHERE id=? AND state='done' AND charged<?`,
+          now, key('parse', { revisionKey: row.key, parserVersion: parser }), this.maxAttempts);
+        if (queued === 12) break;
+      }
+      return queued;
+    });
   }
 
   private structuredAuthority(revision: string): string | undefined {
@@ -554,13 +575,16 @@ export class TravelStore {
       if (!job) return false;
       const work = decode<ParseWork>(job.payload);
       const result = ParseResultSchema.parse(input);
-      if (sourceRevisionKey(result.revision) !== work.revisionKey || result.parserVersion !== work.parserVersion) {
+      const local = result.parserVersion === keywordLocalVersion(work.parserVersion);
+      if (sourceRevisionKey(result.revision) !== work.revisionKey || (!local && result.parserVersion !== work.parserVersion)) {
         throw new Error('Parse result does not match work identity');
       }
       if (result.status === 'retryable-failure') {
         this.deferJob(job, result.reason, now + Math.min(3_600_000, 1000 * 2 ** (job.charged - 1)));
       } else {
-        this.persistParse(work, result, now);
+        if (!local || !this.getParseResult(work.revisionKey, result.parserVersion)) {
+          this.persistParse({ ...work, parserVersion: result.parserVersion }, result, now);
+        }
         this.finishJob(job);
       }
       return true;
@@ -698,7 +722,8 @@ export class TravelStore {
         'SELECT result_order,parser FROM projections WHERE revision=?', work.revisionKey);
       const structured = this.structuredAuthority(work.revisionKey);
       const text = this.activeTextParser();
-      const eligible = structured ? structured === work.parserVersion : !text || text === work.parserVersion;
+      const eligible = structured ? structured === work.parserVersion : !text || text === work.parserVersion
+        || work.parserVersion === keywordLocalVersion(text) && !this.getParseResult(work.revisionKey, text);
       const replace = !projection || (structured || text
         ? projection.parser !== work.parserVersion : projection.result_order < commit.commit_order);
       const activeHead = head?.revision === work.revisionKey && eligible && replace;
@@ -1172,6 +1197,9 @@ export class TravelStore {
     const asOf = timestamp(iso(now));
     return `m.owner=? AND (? IS NULL OR m.profile=?) AND p.data IS NOT NULL
       AND (json_extract(m.match,'$.status')='eligible'${active && potential ? ` OR (${this.indicativeVisibility(String(asOf))}) OR (
+        json_extract(p.data,'$.profile.showPotentialOffers')=1
+        AND unixepoch(json_extract(m.match,'$.budgetReview.validUntil'))*1000>${asOf}
+      ) OR (
         json_extract(p.data,'$.profile.showPotentialOffers')=1
         AND json_extract(p.data,'$.profile.hard.totalBudget.currency') IS NOT NULL
         AND json_extract(m.match,'$.status')='needs-evidence'

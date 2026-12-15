@@ -289,6 +289,7 @@ export interface ProfileDraft {
   /** Traveler counts recognized from a description while their ages are still unknown. */
   readonly pendingParty?: { readonly adults: number; readonly children: number };
   readonly infants?: number;
+  readonly clarifications?: readonly string[];
 }
 
 export function newProfile(): ProfileDraft {
@@ -543,5 +544,6 @@ export function describeProfile(draft: ProfileDraft): string {
     fact('totalBudget', 'любой'),
     'Кто едет: ' + (pending ? peopleCount(pending.adults, pending.children) : partyText(profile.travelers) || 'не указано'),
     roomsText(profile.travelers, profile.rooms),
+    ...(draft.clarifications ?? []),
   ].filter(Boolean).join('\n');
 }

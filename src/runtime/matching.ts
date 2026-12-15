@@ -96,9 +96,12 @@ export function createMatchingRuntime(deps: MatchingDependencies): {
         if (indicative && match.status === 'needs-evidence'
           && match.reasons.every(({ priority, outcome, constraint }) => priority !== 'hard' || outcome === 'met'
             || (outcome === 'unknown' && ['familySuitability', 'totalBudget'].includes(constraint)))) {
-          match.indicative = indicative;
+          if ('reason' in indicative) {
+            if (match.reasons.some(reason => reason.constraint === 'totalBudget' && reason.outcome === 'unknown'
+              && reason.priority === 'hard')) match.budgetReview = indicative;
+          } else match.indicative = indicative;
         }
-        if (!match.indicative && offer.terms.tripType === 'package' && isBudgetOnlyMatch(match)) {
+        if (!match.indicative && !match.budgetReview && offer.terms.tripType === 'package' && isBudgetOnlyMatch(match)) {
           match.matchId = budgetVariantMatchId(ownerId, profileId, profileRevision, offer);
         }
         const history = compareHistory(input, asOf, data.profile.notifications.priceDrops?.minimumPercent, deps.historyEvidence);

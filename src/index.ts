@@ -13,6 +13,7 @@ import { createTravelHostWithSources } from './runtime/sources';
 import { openAiWholePostTransport, wholePostParser } from './runtime/wholePost';
 import { channelPeerId, telegramSource } from './telegram/sourceMessage';
 import type { ApprovedTelegramPostLookup } from './runtime/sourcesManual';
+import type { RawSourceMessage } from './domain';
 
 async function main() {
   loadRuntimeEnv();
@@ -34,15 +35,17 @@ async function main() {
   if (transport) mkdirSync(data, { recursive: true });
   const usagePath = join(data, 'openai-usage.sqlite');
   const costs = transport || existsSync(usagePath) ? openOpenAiCosts(usagePath) : undefined;
-  const searchAi = transport ? openSearchAi(join(data, 'search-assistant.sqlite'), transport, costs) : undefined;
+  const authorizeWholePost = ({ revision: { post } }: RawSourceMessage) =>
+    post.source === telegramSource && channels.some(username => {
+      const lease = lookup?.({ kind: 'username', value: username.toLowerCase() });
+      return lease?.authorized() === true && channelPeerId(lease.peer.channelId) === post.peerId;
+    });
+  const searchAi = transport ? openSearchAi(join(data, 'search-assistant.sqlite'), transport, costs, authorizeWholePost) : undefined;
   try {
     await runTravelRuntime({
       openAiCosts: costs, searchAi, miniApp: readMiniAppConfig(process.env),
-      primaryParser: transport && ((fallback, local) => wholePostParser(fallback, ({ revision: { post } }) =>
-        post.source === telegramSource && channels.some(username => {
-          const lease = lookup?.({ kind: 'username', value: username.toLowerCase() });
-          return lease?.authorized() === true && channelPeerId(lease.peer.channelId) === post.peerId;
-        }), transport, costs, searchAi && {test:searchAi.shouldSkip,local})),
+      primaryParser: transport && ((fallback, local) => wholePostParser(fallback, authorizeWholePost,
+        transport, costs, searchAi && {test:searchAi.shouldSkip,local})),
       stage1: {
         ...stage1,
         approveA: request => stage1.approveA(request) && publicPosts.approveRevision(request.revision),

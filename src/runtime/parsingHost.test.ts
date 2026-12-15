@@ -15,6 +15,7 @@ import { entityFreeInlineLinks } from '../domain/inlineLinks';
 import { coherePin } from '../llm/cohere';
 import { STAGE1_PARSER_VERSION } from '../parser/stage1';
 import { stableJson } from '../storage/identity';
+import { TravelStore } from '../storage';
 import { normalizeTelegramMessage } from '../telegram/sourceMessage';
 import type { TelegramSourceClient } from '../telegram/sourceAdapter';
 import { createTravelHost, type TravelHostOptions } from './host';
@@ -153,6 +154,7 @@ async function openHost(t: TestContext, ports: Ports, {
   }
   return {
     host, sends, calls, rows, advance: (ms = 500) => { now += ms; },
+    openStore: () => new TravelStore(databasePath, { clock: () => now }),
     results: () => rows<{ result: string }>('SELECT result FROM parse_results ORDER BY rowid').map(({ result }) =>
       JSON.parse(result) as Exclude<ParseResult, { status: 'retryable-failure' }>),
     add(profile: SearchProfile) { assert.ok(host.owner.changeProfile({ kind: 'upsert', profile, expectedRevision: null })); },
@@ -386,7 +388,7 @@ test('ineligible or entity-owned URL text cannot supply a fare in the Telegram h
 });
 
 test('whole-post primary retries durably and delivers an unscaled Pattaya per-person quote through the host', async t => {
-  const { wholePostParser } = await import('./wholePost');
+  const { wholePostParser, WHOLE_POST_VERSION } = await import('./wholePost');
   const { readProductionPricing } = await import('./productionPricing');
   const { newProfile } = await import('../bot/ux/profile');
   const ports = createStage1HostPorts();
@@ -405,6 +407,27 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     assert.doesNotMatch(JSON.stringify(request.messages), /https:\/\//u);
     if (++attempts === 1) throw new Error('Synthetic provider failure');
     const input = JSON.stringify(request.messages[1]);
+    if (input.includes('Пляжный')) {
+      const fact = <T,>(line: string, excerpt: string, value: T) => ({ line, excerpt, value });
+      function offer(place: string, first: string, last: string, priceLine: string, basis: 'person' | 'unknown') {
+        return { first, last, tripType: 'package', link: null, end: null,
+          origin: fact(first, 'Петербурга', 'Петербурга'), destination: fact(first, place, place),
+          start: fact(first, '15.03.2027', '2027-03-15'), nights: fact(first, '14 ночей', 14),
+          price: { line: priceLine, excerpt: '80000 ₽', currency: 'RUB', kind: 'exact', amount: '80000', maximum: null, basis },
+        };
+      }
+      const main = { ...offer('Пхукет', 'T1', 'T3', 'T3', input.includes('с человека') ? 'person' : 'unknown'),
+        hotelStars: fact('T1', '5 звёзд', 5), checkedBags: fact('T2', 'багаж: 1 место', 1),
+        flightStops: fact('T2', 'прямой рейс', 0) };
+      if (input.includes('Противоречивый')) return response([{
+        ...main, hotelStars: fact('T1', '4 звезды', 5), checkedBags: fact('T2', '20 кг багажа', 1),
+      }]);
+      return response(input.includes('Соседний') ? [main, {
+        ...offer('Бангкок', 'T4', 'T6', 'T6', 'unknown'),
+        hotelStars: fact('T1', '5 звёзд', 5), checkedBags: fact('T2', 'багаж: 1 место', 1),
+        flightStops: fact('T5', '1 пересадка', 1),
+      }] : [main]);
+    }
     if (input.includes('69800P') || input.includes('66400 рублей')) {
       const markedPrice = input.includes('69800P');
       return response([{
@@ -470,6 +493,7 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
       await until(() => f.results().some(result => result.revision.post.messageId === String(id)));
       const stored = f.results().find(result => result.revision.post.messageId === String(id));
       assert.equal(stored?.candidates.length, 1);
+      assert.equal(stored?.parserVersion, local ? `${WHOLE_POST_VERSION}:keyword-local` : WHOLE_POST_VERSION);
       const { terms } = stored!.candidates[0];
       assert.equal(terms.originId, origin);
       assert.equal(terms.destinationId, 'HKT');
@@ -479,6 +503,47 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     }
   }
   assert.equal(attempts, 4);
+  skipLocal = false;
+  const db = f.openStore();
+  try {
+    assert.equal(db.replayKeywordSkipped(() => false), 0);
+    assert.equal(db.replayKeywordSkipped(msg => msg.revision.post.messageId === '51'), 1);
+    assert.equal(db.replayKeywordSkipped(msg => msg.revision.post.messageId === '51'), 0);
+    await until(() => f.results().filter(result => result.revision.post.messageId === '51').length === 2);
+    await until(() => f.rows('SELECT parser FROM projections WHERE parser=?', WHOLE_POST_VERSION).length === 4);
+    assert.equal(db.replayKeywordSkipped(msg => msg.revision.post.messageId === '51'), 0);
+  } finally { db.close(); }
+  assert.equal(attempts, 5);
+
+  const hard = { originIds: ['LED'], destinationIds: ['TH'], nights: { min: 14, max: 14 },
+    maxFlightStops: 0, minCheckedBags: 1, minHotelStars: 5, totalBudget: { amount: '350000', currency: 'RUB' } };
+  f.add({ ...profile('strict-family', 4, 1, hard), showPotentialOffers: true });
+  const beach = 'Пляжный тур: Пхукет из Петербурга; 15.03.2027; 14 ночей; отель 5 звёзд\nпрямой рейс; багаж: 1 место\n80000 ₽';
+  f.live(telegram(60, beach + ' с человека\nСоседний тур: Бангкок из Петербурга; 15.03.2027; 14 ночей\n1 пересадка\n80000 ₽'));
+  f.live(telegram(61, beach));
+  f.live(telegram(62, beach.replace('Пляжный', 'Противоречивый Пляжный')
+    .replace('5 звёзд', '4 звезды').replace('багаж: 1 место', '20 кг багажа; 1 пересадка')));
+  await until(() => f.rows(`SELECT match FROM matches WHERE profile='strict-family'
+    AND json_type(match,'$.budgetReview')='object'`).length === 2);
+  const [first, second] = f.results().find(result => result.revision.post.messageId === '60')!.candidates;
+  assert.deepEqual([first.terms.hotelStars, first.terms.checkedBags, first.terms.flightStops], [5, 1, 0]);
+  assert.deepEqual([second.terms.hotelStars, second.terms.checkedBags, second.terms.flightStops], [undefined, undefined, 1]);
+  await until(() => f.results().some(result => result.revision.post.messageId === '62'));
+  const mismatched = f.results().find(result => result.revision.post.messageId === '62')!.candidates[0].terms;
+  assert.deepEqual([mismatched.hotelStars, mismatched.checkedBags, mismatched.flightStops], [undefined, undefined, undefined]);
+  const reviewStore = f.openStore();
+  try {
+    const visible = reviewStore.pageOwnerOfferDetails(String(chat.id), { profileId: 'strict-family' }).offers;
+    assert.equal(visible.length, 2);
+    assert.deepEqual(visible.map(({ matches }) => {
+      const { match } = matches[0];
+      assert.equal(match.status, 'needs-evidence');
+      assert.equal(match.estimate.status, 'unknown');
+      assert.equal(match.indicative, undefined);
+      return match.budgetReview?.reason;
+    }).sort(), ['multi-offer-post', 'unknown-price-basis']);
+    assert.equal(f.rows(`SELECT 1 FROM delivery_matches WHERE profile='strict-family'`).length, 0);
+  } finally { reviewStore.close(); }
 });
 
 test('emoji-prefixed supplier clauses still fence indicative quotes', async () => {

@@ -1183,6 +1183,7 @@ test('visible Telegram URL entity spans protect compact offers from adjacent mar
 test('whole-post primary retries durably and delivers an unscaled Pattaya per-person quote through the host', async t => {
   const { wholePostParser } = await import('./wholePost');
   const { readProductionPricing } = await import('./productionPricing');
+  const { newProfile } = await import('../bot/ux/profile');
   const ports = createStage1HostPorts();
   let attempts = 0;
   let fallbackCalls = 0;
@@ -1198,7 +1199,7 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     if (++attempts === 1) throw new Error('Synthetic provider failure');
     return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ offers: [
       { first: 'T1', last: 'T4', tripType: 'package',
-        origin: { line: 'T1', excerpt: 'Москвы', value: 'Москвы' },
+        origin: { line: 'T1', excerpt: 'Петербурга', value: 'Петербурга' },
         destination: { line: 'T1', excerpt: 'Паттайю', value: 'Паттайю' },
         start: { line: 'T2', excerpt: '29 декабря', value: '2026-12-29' },
         end: { line: 'T2', excerpt: '5 января', value: '2027-01-05' },
@@ -1209,8 +1210,10 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     ] }) } }] } as Awaited<ReturnType<ReturnType<typeof import('./wholePost').openAiWholePostTransport>>>;
   });
   const f = await openHost(t, ports, { parser, matching: readProductionPricing(undefined, () => undefined) });
-  f.add({ ...profile('thai-family', 2, 1, { destinationIds: ['TH'] }), showPotentialOffers: true });
-  f.live(telegram(37, 'Тур в Паттайю из Москвы\n29 декабря, обратно 5 января, 7 ночей\nот 98 347 ₽ с человека\nhttps://book.example/thai'));
+  const defaults = newProfile().value.profile;
+  const family = profile('thai-family', 2, 1, { ...defaults.hard, destinationIds: ['TH'] });
+  f.add({ ...family, notifications: defaults.notifications, showPotentialOffers: defaults.showPotentialOffers });
+  f.live(telegram(37, 'Тур в Паттайю из Петербурга\n29 декабря, обратно 5 января, 7 ночей\nот 98 347 ₽ с человека\nhttps://book.example/thai'));
   await until(() => f.rows("SELECT id FROM jobs WHERE kind='parse' AND state='pending' AND reason='provider'").length === 1);
   assert.equal(f.results().length, 0);
   f.advance();
@@ -1219,6 +1222,7 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   const [candidate] = stored.candidates;
   assert.equal(stored.status, 'partial');
   assert.equal(candidate.terms.destinationId, 'PYX');
+  assert.equal(candidate.terms.originId, 'LED');
   assert.equal(candidate.terms.departureDate, '2026-12-29');
   assert.equal(candidate.terms.returnDate, '2027-01-05');
   assert.deepEqual(candidate.terms.quote?.original, { kind: 'from', minimum: { amount: '98347', currency: 'RUB' } });
@@ -1226,6 +1230,7 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   assert.deepEqual(candidate.sources[0].links, ['https://book.example/thai']);
   await until(() => f.sends.length === 1);
   assert.match(f.sends[0].text, /98347 RUB/u);
+  assert.match(f.sends[0].text, /с человека/u);
   assert.equal(fallbackCalls, 0);
   assert.equal(attempts, 2);
 });

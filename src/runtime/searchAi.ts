@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { ChatCompletion, ChatCompletionCreateParamsNonStreaming } from 'openai/resources/chat/completions';
 import { normalizeStage1Geo, stage1GeoAliases, stage1ForeignDestinations } from '../parser/stage1Vocabulary';
-import { newProfile, searchName, type ProfileDraft } from '../bot/ux/profile';
+import { anyOrigin, defaultOrigin, describedOrigins, newProfile, originTimeZone, searchName, type ProfileDraft } from '../bot/ux/profile';
 import type { SearchProfile } from '../domain';
 import type { OpenAiCosts } from '../reports/openAiCosts';
 
@@ -39,7 +39,11 @@ export function searchDraftChoice(input: string, result: z.infer<typeof draftSha
     const geo = normalizeStage1Geo(label.trim(), 'route');
     return geo ? [geo.id] : [];
   }))];
-  const originIds = codes(result.origins), destinationIds = codes(result.destinations);
+  const explicit = describedOrigins(input);
+  const grounded = codes(result.origins.filter(label => matchesKeywords(input, cleanKeywords([label, ...stage1GeoAliases(codes([label]))]))));
+  const originIds = explicit.length ? explicit : grounded;
+  const origins = anyOrigin(input) ? undefined : originIds.length ? originIds : [defaultOrigin];
+  const destinationIds = codes(result.destinations);
   const year = result.year;
   const current = now.getUTCFullYear();
   const dates = year && year >= current && year <= current + 5 && tokens(input).includes(String(year))
@@ -53,10 +57,10 @@ export function searchDraftChoice(input: string, result: z.infer<typeof draftSha
     && party.children <= 8 && party.rooms >= 1 && party.rooms <= party.adults).map(party => {
     const draft = newProfile();
     return { draft: { ...draft, value: { ...draft.value, name: searchName(destinationIds), profile: { ...draft.value.profile,
-      hard: { originIds: originIds.length ? originIds : undefined, destinationIds: destinationIds.length ? destinationIds : undefined,
+      hard: { originIds: origins, destinationIds: destinationIds.length ? destinationIds : undefined,
         departureDates: dates, nights },
       preferred: result.directPreferred ? { maxFlightStops: 0 } : {},
-      notifications: { timeZone: 'Europe/Moscow', mode: { kind: 'instant' } },
+      notifications: { ...draft.value.profile.notifications, timeZone: originTimeZone(origins) },
     } }, pendingParty: { adults: party.adults, children: party.children } }, rooms: party.rooms, childDob };
   });
 }

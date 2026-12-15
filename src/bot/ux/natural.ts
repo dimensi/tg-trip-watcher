@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { runStructuredLlm } from '../../domain/llm';
 import type { SearchProfile } from '../../domain/profile';
-import { geoAliases, newProfile, searchName, type ProfileDraft } from './profile';
+import { anyOrigin, geoAliases, newProfile, originTimeZone, searchName, type ProfileDraft } from './profile';
 import type { BotUxLlm, SearchIntentReservation } from './ports';
 
 const geoCodes = [...new Set(Object.values(geoAliases))];
@@ -40,7 +40,7 @@ const durationPattern = new RegExp('(?<![\\p{L}\\p{N}])на\\s+(' + countWords +
 const durationUnit = /(?<!\p{L})(?:недел\p{L}*|ноч(?:ь|и|ей)|день|дня|дней)(?!\p{L})/gu;
 const rejection = /(?<!\p{L})(?:не|ни|нет|кроме|против|без|исключ\p{L}*|отказ\p{L}*)(?!\p{L})/u;
 const positiveRoutePrefix = /^(?:(?:а|но)(?:\s+|$))?(?:(?:ищи|найди|поиск|тур|поездку)\s*)*(?:(?:только|обязательно|желательно|предпочтительно)\s*)?$/u;
-const routeAlternative = /^\s*,?\s*(?:или|либо)\s+(?:(?:из|в|на)\s+)?$/u;
+const routeAlternative = /^\s*,?\s*(?:и|или|либо)\s+(?:(?:из|в|на)\s+)?$/u;
 const partyTail = new RegExp('^для\\s+' + countWords + '\\s+взросл\\p{L}*'
   + '(?:\\s+и\\s+(?:' + countWords + '\\s+)?(?:ребен|дет)\\p{L}*)?$', 'u');
 
@@ -319,7 +319,10 @@ export async function interpretSearch(text: string, llm?: BotUxLlm): Promise<{
   const local = localIntent(cues, nights, direct);
   const intent = llm && (cues.length || nights || direct) ? await refineIntent(llm, cues, local, direct) : local;
   const draft = newProfile();
-  const profile: SearchProfile = { ...draft.value.profile, hard: intent.hard, preferred: intent.preferred };
+  const originIds = anyOrigin(text) ? undefined : intent.hard.originIds
+    ?? (intent.preferred.originIds ? undefined : draft.value.profile.hard.originIds);
+  const profile: SearchProfile = { ...draft.value.profile, hard: { ...intent.hard, originIds }, preferred: intent.preferred,
+    notifications: { ...draft.value.profile.notifications, timeZone: originTimeZone(originIds) } };
   const pendingParty = countParty(normalized);
   const warnings = ['Из описания распознаны направление, ночи, прямой рейс и состав. Остальные условия можно добавить перед сохранением.'];
   if (uncertain || !cues.length || /\b[A-Z]{3}\b/u.test(text)) {

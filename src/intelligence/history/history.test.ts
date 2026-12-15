@@ -160,12 +160,16 @@ test('scenario 10: retains chronological updates and detects the drop against th
   assert.deepEqual(result.samples.map(({ id }) => id), ['first', 'second']);
   assert.equal(result.latestPrior?.id, 'second');
   assert.deepEqual(result.drop, { status: 'detected', percent: '10' });
+  assert.deepEqual(analyzePriceHistory(now, [first, second], authority, { minimumDropPercent: 0 }).drop,
+    { status: 'detected', percent: '10' });
   assert.deepEqual(analyzePriceHistory(now, [first, second], authority, { minimumDropPercent: 10.000001 }).drop,
     { status: 'below-threshold', percent: '10' });
   const reverted = add('reverted', '200.00', day(6));
   assert.deepEqual(analyzePriceHistory(reverted, [second, first], authority).samples.map(({ id }) => id),
     ['first', 'second']);
   assert.equal(analyzePriceHistory(reverted, [second, first], authority, { minimumDropPercent: 10 }).drop?.status,
+    'no-drop');
+  assert.equal(analyzePriceHistory(reverted, [second, first], authority, { minimumDropPercent: 0 }).drop?.status,
     'no-drop');
 });
 

@@ -95,7 +95,17 @@ test('private birth details stay local; successful and failed search calls are b
   t.after(() => ai.close());
   const [choice] = await ai.draft('Таиланд, дата рождения 2018-08-12. Ребёнок родился 12 августа 2018.');
   assert.equal(choice.childDob,'2018-08-12');
+  assert.deepEqual(choice.draft.value.profile.hard.originIds,['LED']);
   assert.deepEqual(await ai.generate(['TH']),[]);
   assert.deepEqual(await ai.generate(['TH']),[]);
   assert.deepEqual(events,[{id:1,outcome:'ok',tokens:40},{id:2,outcome:'failed',tokens:undefined}]);
+});
+
+test('new AI search honors explicit any origin and rejects invented departures', () => {
+  const model = {destinations:['TH'],origins:['MOW'],year:null,minNights:null,maxNights:null,directPreferred:false,
+    parties:[{adults:2,children:1,rooms:1}]};
+  const profile = (text: string) => searchDraftChoice(text,model)[0].draft.value.profile;
+  assert.deepEqual(profile('Таиланд').hard.originIds,['LED']);
+  assert.deepEqual(profile('Таиланд из Питера/СПб и Москва').hard.originIds,['LED','MOW']);
+  assert.equal(profile('Таиланд из любого города').hard.originIds,undefined);
 });

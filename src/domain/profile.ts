@@ -38,7 +38,7 @@ const traveler = z.strictObject({
   id,
   role: z.enum(['adult', 'child']),
   age: travelerAge,
-}).refine(({ role, age }) => role === 'adult' || age.kind !== 'unknown', 'A child requires an age or a birth date');
+});
 
 const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
 const timeZone = id.refine((value) => {
@@ -66,7 +66,7 @@ export const SearchProfileSchema = z.strictObject({
     ]),
     quietHours: z.strictObject({ start: time, end: time })
       .refine(({ start, end }) => start !== end).optional(),
-    priceDrops: z.strictObject({ minimumPercent: z.number().gt(0).lte(100) }).optional(),
+    priceDrops: z.strictObject({ minimumPercent: z.number().min(0).lte(100) }).optional(),
   }),
 }).superRefine(({ travelers, rooms, hard }, ctx) => {
   const known = new Set(travelers.map((person) => person.id));

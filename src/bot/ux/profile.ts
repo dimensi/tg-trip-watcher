@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { date } from '../../domain/common';
-import { SearchProfileSchema, tezDiagnosticCode, type SearchProfile } from '../../domain/profile';
+import { SearchProfileSchema, type SearchProfile } from '../../domain/profile';
 import { resolveStage1Date } from '../../parser/stage1Dates';
-import { normalizeStage1Geo } from '../../parser/stage1Vocabulary';
+import { normalizeStage1Geo, stage1GeoAliases, stage1ForeignDestinations } from '../../parser/stage1Vocabulary';
 import type { ProfileSettings, SavedProfile } from './ports';
 
 type Criteria = SearchProfile['hard'];
@@ -40,8 +40,9 @@ const placeNames: Readonly<Record<string, string>> = {
 };
 
 export const placeName = (id: string): string => placeNames[id] ?? id;
+export const defaultOrigin = 'LED';
 
-function places(value: string): Criteria['destinationIds'] {
+export function places(value: string): string[] {
   return [...new Set(split(value).map((place) => {
     const geo = normalizeStage1Geo(place, 'route');
     if (!geo) throw new FieldError('Не удалось узнать место «' + place.trim().slice(0, 40)
@@ -50,6 +51,49 @@ function places(value: string): Criteria['destinationIds'] {
   }))];
 }
 
+const originZones: Readonly<Record<string, string>> = {
+  MOW: 'Europe/Moscow', LED: 'Europe/Moscow', KZN: 'Europe/Moscow', AER: 'Europe/Moscow',
+  MRV: 'Europe/Moscow', GOJ: 'Europe/Moscow', KUF: 'Europe/Samara', SVX: 'Asia/Yekaterinburg',
+  OVB: 'Asia/Novosibirsk', IKT: 'Asia/Irkutsk', VVO: 'Asia/Vladivostok',
+};
+
+export function originTimeZone(ids?: readonly string[]): string {
+  const zones = new Set(ids?.map(id => originZones[id]).filter(Boolean));
+  return zones.size === 1 ? [...zones][0] : 'Europe/Moscow';
+}
+
+export function searchPlaces() {
+  return [...new Set([...Object.keys(placeNames), ...stage1ForeignDestinations, ...Object.values(geoAliases)])]
+    .map(id => ({ id, name: placeName(id), aliases: stage1GeoAliases([id]).filter(alias => normalizeStage1Geo(alias, 'route')?.id === id),
+      zone: originZones[id] }));
+}
+
+export const anyOrigin = (text: string) =>
+  /(?:^|[^\p{L}])(?:из\s+любого\s+города|из\s+любых\s+городов|любой\s+город\s+вылета|откуда\s+(?:не\s*важно|угодно)|город\s+вылета\s+не\s*важен)(?!\p{L})/iu.test(text);
+
+const cityAliases = Object.fromEntries(Object.keys(originZones).flatMap(id => [
+  ...stage1GeoAliases([id]).map(name => [name, id]),
+  ...Object.entries(geoAliases).filter(([, code]) => code === id),
+  [id.toLowerCase(), id],
+]));
+const cityAlias = '(?:' + Object.keys(cityAliases).sort((a, b) => b.length - a.length).join('|') + ')';
+const originPhrase = new RegExp('(?<!\\p{L})(?:из|откуда|город(?:а)? вылета|вылет)\\s*:?\\s*(' + cityAlias
+  + '(?:(?:\\s*[,/]\\s*|\\s+(?:и|или|либо)\\s+)(?:из\\s+)?' + cityAlias + ')*)(?!\\p{L})', 'gu');
+const originCity = new RegExp(cityAlias, 'gu');
+
+export function describedOrigins(text: string): string[] {
+  return [...new Set(text.toLowerCase().replaceAll('ё', 'е').split(/[.!?;\n]/u).flatMap(clause =>
+    /(?<!\p{L})(?:не|кроме|исключ\p{L}*|без)(?!\p{L})/iu.test(clause) ? []
+      : [...clause.matchAll(originPhrase)].flatMap(match => [...match[1].matchAll(originCity)].map(([name]) => cityAliases[name]))))];
+}
+
+export function withOrigins(profile: SearchProfile, originIds?: string[], clearAirports = false): SearchProfile {
+  const old = profile.hard.originIds ?? [];
+  if (!(clearAirports && profile.hard.originAirports) && old.length === (originIds?.length ?? 0)
+      && old.every(id => originIds?.includes(id))) return profile;
+  return { ...profile, hard: { ...profile.hard, originIds, originAirports: clearAirports ? undefined : profile.hard.originAirports },
+    notifications: { ...profile.notifications, timeZone: originTimeZone(originIds) } };
+}
 function range(value: string): [string | undefined, string | undefined] {
   const parts = value.split('..');
   if (parts.length > 2) throw new Error('Invalid range');
@@ -212,18 +256,14 @@ export const criteriaFields: readonly CriterionField[] = [
   criterion('transferIncluded', 'Трансфер включён', 'да или нет', yesNo, (value) => value ? 'да' : 'нет'),
 ];
 
-export type ProfileField = 'name' | 'zone' | 'delivery' | 'quiet' | 'drops' | 'exceptional' | 'potential' | 'tezFamily';
+export type ProfileField = 'name' | 'delivery' | 'quiet' | 'potential';
 export type DraftField = ProfileField | { readonly tier: 'hard' | 'preferred'; readonly index: number };
 
 export const profileFields: Record<ProfileField, { label: string; hint: string }> = {
-  potential: { label: 'Варианты с неясной ценой', hint: 'Показывать подходящие по другим условиям варианты с неподтверждённым бюджетом и присылать их по настройкам уведомлений. Да или нет (да/нет).' },
-  tezFamily: { label: 'Согласие на запросы TEZ', hint: 'Разрешить отправлять в TEZ TOUR даты рождения детей для расчёта семейного тура. Введите да или нет.' },
+  potential: { label: 'Варианты без итоговой цены', hint: 'Присылать варианты, если пока неизвестна цена на всех? Да или нет.' },
   name: { label: 'Название', hint: 'Название поиска, до 80 символов' },
-  zone: { label: 'Часовой пояс', hint: 'Например Europe/Moscow' },
-  delivery: { label: 'Уведомления', hint: '«сразу», «выкл» или время дайджеста ЧЧ:ММ' },
-  quiet: { label: 'Тихие часы', hint: '23:00..08:00 или - для отключения' },
-  drops: { label: 'Снижение цены', hint: 'Минимальный процент снижения, например 10, или - для отключения' },
-  exceptional: { label: 'Исключительные сделки сразу', hint: 'да или нет' },
+  delivery: { label: 'Когда присылать', hint: 'Напишите «сразу», «выкл» или время ежедневной сводки, например 09:00.' },
+  quiet: { label: 'Когда не беспокоить', hint: 'Например, 23:00..08:00. «-» снимает ограничение.' },
 };
 
 export function fieldHint(field: DraftField): string {
@@ -247,10 +287,11 @@ export function newProfile(): ProfileDraft {
   return {
     expectedRevision: null,
     value: {
-      name: '', enabled: true, instantExceptionalDeals: false,
+      name: '', enabled: true, instantExceptionalDeals: true,
       profile: {
-        id: randomUUID(), hard: {}, preferred: {}, travelers: [], rooms: [],
-        notifications: { timeZone: 'Europe/Moscow', mode: { kind: 'off' } },
+        id: randomUUID(), hard: { originIds: [defaultOrigin] }, preferred: {}, travelers: [], rooms: [],
+        showPotentialOffers: true,
+        notifications: { timeZone: 'Europe/Moscow', mode: { kind: 'instant' }, priceDrops: { minimumPercent: 0 } },
       },
     },
   };
@@ -273,7 +314,7 @@ export function editProfile(saved: SavedProfile, copy: boolean): ProfileDraft {
   };
 }
 
-/** One traveler of the party step. An adult without an age stays unknown; a child needs one before saving. */
+/** One traveler of the party step. Unspecified ages stay unknown. */
 export interface TravelerInput { readonly id?: string; readonly age?: Age }
 export interface PartyInputs { readonly adults: readonly TravelerInput[]; readonly children: readonly TravelerInput[] }
 
@@ -309,8 +350,7 @@ export function withParty(draft: ProfileDraft, adults: readonly TravelerInput[],
   const reserved = new Set(known.keys());
   let sequence = 0;
   const build = (role: Traveler['role'], { id, age }: TravelerInput): Traveler => {
-    const accepted = age ?? (role === 'adult' ? unknownAge : undefined);
-    if (!accepted) throw new FieldError('Укажите возраст или дату рождения каждого ребёнка.');
+    const accepted = age ?? unknownAge;
     if (accepted.kind === 'dob' && previous.hard.departureDates?.to && accepted.dateOfBirth > previous.hard.departureDates.to) {
       throw new FieldError('Дата рождения позже даты вылета. Проверьте дату.');
     }
@@ -341,13 +381,18 @@ export const needsRooms = (profile: SearchProfile) => {
 };
 
 /** Splits the adults evenly over the requested rooms and puts the children in the first one. */
-export function arrangeRooms(travelers: readonly Traveler[], count: number): Rooms {
+export function arrangeRooms(travelers: readonly Traveler[], count: number, previous: Rooms = []): Rooms {
   const total = travelers.filter(({ role }) => role === 'adult').length;
   let adult = 0;
   const placed = travelers.map((person) => ({ id: person.id, room: person.role === 'child' ? 1 : Math.floor(adult++ * count / total) + 1 }));
-  return Array.from({ length: count }, (_, index) => ({
-    id: String(index + 1), travelerIds: placed.filter(({ room }) => room === index + 1).map(({ id }) => id),
-  }));
+  const used = new Set(previous.map(room => room.id));
+  return Array.from({ length: count }, (_, index) => {
+    let next = index + 1;
+    while (used.has(String(next))) next++;
+    const id = previous[index]?.id ?? String(next);
+    used.add(id);
+    return { id, travelerIds: placed.filter(({ room }) => room === index + 1).map(person => person.id) };
+  });
 }
 
 /** Moves one traveler to the next room. A traveler alone in a room cannot move. */
@@ -384,7 +429,9 @@ export function setProfileField(draft: ProfileDraft, field: DraftField, value: s
   const profile = settings.profile;
   if (typeof field !== 'string') {
     const criterionField = criteriaFields[field.index];
-    const next = { ...profile, [field.tier]: criterionField.set(profile[field.tier], value) };
+    const criteria = criterionField.set(profile[field.tier], value);
+    const next = field.tier === 'hard' && criterionField.key === 'originIds'
+      ? withOrigins(profile, criteria.originIds) : { ...profile, [field.tier]: criteria };
     const result = SearchProfileSchema.safeParse(next);
     if (!result.success && result.error.issues.some(({ path }) => path[0] === field.tier)) throw new Error('Invalid criterion');
     return { ...draft, value: { ...settings, profile: next } };
@@ -393,16 +440,12 @@ export function setProfileField(draft: ProfileDraft, field: DraftField, value: s
     if (value.length > 80 || /[\p{Cc}\p{Cf}]/u.test(value)) throw new Error('Invalid name');
     return { ...draft, value: { ...settings, name: value } };
   }
-  if (field === 'exceptional') return { ...draft, value: { ...settings, instantExceptionalDeals: yesNo(value) } };
-
-  if (field === 'potential' || field === 'tezFamily') {
-    const key = field === 'potential' ? 'showPotentialOffers' : 'tezFamilyConsent';
-    return { ...draft, value: { ...settings, profile: { ...profile, [key]: yesNo(value) } } };
+  if (field === 'potential') {
+    return { ...draft, value: { ...settings, profile: { ...profile, showPotentialOffers: yesNo(value) } } };
   }
   const notifications = { ...profile.notifications };
   const next = { ...profile, notifications };
   switch (field) {
-    case 'zone': notifications.timeZone = value; break;
     case 'delivery':
       notifications.mode = value === 'сразу' ? { kind: 'instant' }
         : value === 'выкл' ? { kind: 'off' } : { kind: 'digest', localTime: value };
@@ -416,13 +459,6 @@ export function setProfileField(draft: ProfileDraft, field: DraftField, value: s
       }
       break;
     }
-    case 'drops':
-      if (value === '-') delete notifications.priceDrops;
-      else {
-        if (!/^\d{1,3}(?:[.,]\d{1,2})?$/.test(value)) throw new Error('Invalid percentage');
-        notifications.priceDrops = { minimumPercent: Number(value.replace(',', '.')) };
-      }
-      break;
   }
   const result = SearchProfileSchema.safeParse(next);
   if (!result.success && result.error.issues.some(({ path }) => path[0] === 'notifications')) throw new Error('Invalid setting');
@@ -461,47 +497,38 @@ export function roomsText(travelers: readonly Traveler[], rooms: Rooms): string 
   return rooms.map(({ travelerIds }, index) => {
     const people = travelers.filter(({ id }) => travelerIds.includes(id));
     const adults = people.filter(({ role }) => role === 'adult').length;
-    const children = people.filter(({ role }) => role === 'child').map((person) => travelerLabel(person, travelers).toLowerCase());
-    return index + 1 + ') ' + [adults + ' ' + plural(adults, ['взрослый', 'взрослых', 'взрослых']), ...children].join(' + ');
-  }).join('; ');
+    const children = people.length - adults;
+    return 'Номер ' + (index + 1) + ' · ' + peopleCount(adults, children);
+  }).join('\n');
+}
+
+function peopleCount(adults: number, children: number): string {
+  return [
+    adults ? adults + ' ' + plural(adults, ['взрослый', 'взрослых', 'взрослых']) : '',
+    children === 1 ? 'ребёнок' : children ? children + ' ' + plural(children, ['ребёнок', 'ребёнка', 'детей']) : '',
+  ].filter(Boolean).join(' и ');
 }
 
 /** One line for lists: the direction and the party, in plain words. */
 export function searchSummary(profile: SearchProfile): string {
-  return (profile.hard.destinationIds?.length ? placeList(profile.hard.destinationIds) : 'Любые направления')
-    + ' · ' + partyText(profile.travelers);
-}
-
-function criteriaText(criteria: Criteria): string[] {
-  return criteriaFields.flatMap((field) => {
-    const value = field.get(criteria);
-    return value === undefined ? [] : [field.label + ': ' + field.show(value)];
-  });
+  const { originIds, destinationIds, originAirports, destinationAirports } = profile.hard;
+  return (placeList(originIds ?? originAirports ?? []) || 'Любой город вылета')
+    + ' → ' + (placeList(destinationIds ?? destinationAirports ?? []) || 'Любое направление');
 }
 
 export function describeProfile(draft: ProfileDraft): string {
-  const { name, enabled, profile, instantExceptionalDeals } = draft.value;
-  const { mode, timeZone, quietHours, priceDrops } = profile.notifications;
+  const { name, profile } = draft.value;
   const pending = draft.pendingParty;
-  const placed = new Set(profile.rooms.flatMap(({ travelerIds }) => travelerIds));
-  const loose = profile.travelers.filter(({ id }) => !placed.has(id)).map((person) => travelerLabel(person, profile.travelers).toLowerCase());
-  const preferred = criteriaText(profile.preferred);
+  const fact = (key: keyof Criteria, fallback: string) => {
+    const field = criteriaFields[criterionField(key).index];
+    const value = field.get(profile.hard);
+    return field.label + ': ' + (value === undefined ? fallback : field.show(value));
+  };
   return [
-    (name || 'Без названия') + (enabled ? ' · включён' : ' · выключен'),
-    criteriaText(profile.hard).join('\n'),
-    preferred.length ? 'Желательно\n' + preferred.join('\n') : '',
-    pending ? 'Кто едет: возрасты ещё не указаны — взрослых: ' + pending.adults + ', детей: ' + pending.children
-      : 'Кто едет: ' + partyText(profile.travelers),
-    'Номера: ' + (profile.rooms.length ? roomsText(profile.travelers, profile.rooms)
-      : flightOnly(profile) ? 'не нужны, это поиск только перелёта' : 'пока не распределены'),
-    ...(loose.length ? ['Без номера: ' + loose.join(', ')] : []),
-    'Уведомления — ' + ({ off: 'выкл', instant: 'сразу', digest: 'дайджест' }[mode.kind])
-      + (mode.kind === 'digest' ? ' в ' + mode.localTime : '') + ' (' + timeZone + ')',
-    'Тихие часы — ' + (quietHours ? quietHours.start + '–' + quietHours.end : 'выкл'),
-    'Исключительные сделки сразу — ' + (instantExceptionalDeals ? 'да' : 'нет'),
-    'Варианты с неясной ценой — ' + (profile.showPotentialOffers ? 'да' : 'нет'),
-    'Согласие на отправку дат рождения детей в TEZ TOUR — ' + (profile.tezFamilyConsent ? 'да' : 'нет'),
-    ...(profile.tezFamilyConsent ? ['Код профиля в диагностике TEZ — ' + tezDiagnosticCode(profile.id)] : []),
-    'Снижение цены — ' + (priceDrops ? priceDrops.minimumPercent + '%' : 'выкл'),
+    name || 'Новый поиск', searchSummary(profile),
+    fact('departureDates', 'любые') + ' · ' + fact('nights', 'любые'),
+    fact('totalBudget', 'любой'),
+    'Кто едет: ' + (pending ? peopleCount(pending.adults, pending.children) : partyText(profile.travelers) || 'не указано'),
+    roomsText(profile.travelers, profile.rooms),
   ].filter(Boolean).join('\n');
 }

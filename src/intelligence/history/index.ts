@@ -209,7 +209,7 @@ export function analyzePriceHistory(
   const { minimumSamples = 2, lookbackMs, minimumDropPercent } = options;
   if (!Number.isSafeInteger(minimumSamples) || minimumSamples < 1
     || (lookbackMs !== undefined && (!Number.isSafeInteger(lookbackMs) || lookbackMs <= 0))
-    || (minimumDropPercent !== undefined && !(minimumDropPercent > 0 && minimumDropPercent <= 100))) {
+    || (minimumDropPercent !== undefined && !(minimumDropPercent >= 0 && minimumDropPercent <= 100))) {
     throw new RangeError('Invalid history policy');
   }
   const verified = verifyObservation(current, authority);

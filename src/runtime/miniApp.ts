@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { SearchProfileSchema } from '../domain/profile';
 import { searchSummary, type BotUxActor, type BotUxPorts, type OfferView } from '../bot/ux';
+import { newProfile, searchPlaces } from '../bot/ux/profile';
 import type { MiniAppConfig } from './miniAppConfig';
 import { destinationsOf, type SearchAi } from './searchAi';
 
@@ -61,6 +62,7 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
 }) {
   const { ports, token, bound, monitoring, searchAi, clock } = deps;
   const origin = new URL(config.url).origin;
+  const places = searchPlaces();
   const assets = new Map([['/', ['index.html', 'text/html']], ['/style.css', ['style.css', 'text/css']],
     ['/app.js', ['app.js', 'text/javascript']]].map(([route, [file, mime]]) =>
       [route, { mime, bytes: readFileSync(join('assets/mini-app', file)) }] as const));
@@ -113,7 +115,7 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
       return json(res,200,{ monitoring: monitoring(), active: overview?.active ?? profiles.items.filter(saved => saved.enabled).length, profiles: profiles.items.map(saved => ({...saved,
         summary: searchSummary(saved.profile),
         keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile)) ?? [] })),
-      sources, best, favorites, ai: !!searchAi });
+      sources, best, favorites, ai: !!searchAi, places, searchDefaults: newProfile().value });
     }
     if (req.method === 'GET' && url.pathname === '/api/offers') {
       const view = z.enum(['recent','best','favorites','history']).parse(url.searchParams.get('view') ?? 'best');

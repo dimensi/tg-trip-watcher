@@ -96,6 +96,9 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.equal(Object.hasOwn(initial,'legacy'),false);
   assert.equal(initial.profiles.length,0);
   assert.equal(initial.sources,3);
+  assert.deepEqual(initial.searchDefaults.profile.hard.originIds,['LED']);
+  assert.equal(initial.searchDefaults.profile.notifications.mode.kind,'instant');
+  assert.equal(initial.searchDefaults.profile.showPotentialOffers,true);
   const profile = {id:'family',hard:{},preferred:{},travelers:[{id:'adult',role:'adult' as const,
     age:{kind:'age' as const,years:35,asOf:'2026-12-15'}}],rooms:[{id:'1',travelerIds:['adult']}],
     notifications:{timeZone:'UTC',mode:{kind:'off' as const}}};
@@ -115,6 +118,7 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   const drafted = await send('/api/action',sign(owner),draft);
   assert.equal(drafted.status,200);
   assert.deepEqual(JSON.parse(drafted.body).choices[0].draft.pendingParty,{adults:2,children:1});
+  assert.deepEqual(JSON.parse(drafted.body).choices[0].draft.value.profile.hard.originIds,['LED']);
 
   const update = {kind:'save-profile',requestId:randomUUID(),expectedRevision:mixed.profiles[0].revision,
     value:{name:'Семья',enabled:true,instantExceptionalDeals:false,profile:{...profile,

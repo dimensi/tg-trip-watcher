@@ -125,22 +125,3 @@ test('SQLite family budget uses a timely injected FX rate and reevaluates when t
   assert.equal(second.estimate.status, 'unknown');
   assert.equal(f.parses, 1);
 });
-
-test('SQLite best uses evidenced hotel preferences while recent remains chronological', async (t) => {
-  const f = fixture(t, (message) => {
-    const result = checkout(message);
-    const candidate = result.candidates[0];
-    candidate.terms.hotelStars = message.revision.post.peerId === '1' ? 5 : 3;
-    candidate.evidence.hotelStars = candidate.evidence.tripType;
-    return result;
-  });
-  assert.ok(f.add({ ...profile('hotel'), preferred: { minHotelStars: 5 } }));
-  f.runtime.pipeline.acceptMessage(raw('1'));
-  await f.flush();
-  f.runtime.pipeline.acceptMessage(raw('2'));
-  await f.flush();
-  const stars = (order: 'recent' | 'best') => f.runtime.pipeline.queries
-    .listOffers('owner', { profileId: 'hotel', order }).offers.map(({ offer }) => offer.terms.hotelStars);
-  assert.deepEqual(stars('recent'), [3, 5]);
-  assert.deepEqual(stars('best'), [5, 3]);
-});

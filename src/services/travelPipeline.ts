@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { instant } from '../domain/common';
 import type { DeliveryOutcome } from '../domain/delivery';
 import { RawSourceMessageSchema, sourceRevisionKey, type RawSourceMessage } from '../domain/ingestion';
-import { DealScoreSchema, OfferMatchSchema } from '../domain/matching';
+import { areaWarning, DealScoreSchema, OfferMatchSchema } from '../domain/matching';
 import { isKeywordLocalVersion, keywordLocalVersion, ParseResultSchema, type ParseResult } from '../domain/parsing';
 import { SearchProfileSchema } from '../domain/profile';
 import { projectParse, verifyParseEvidence } from './travelProjection';
@@ -386,7 +386,8 @@ export class TravelPipeline {
     const policy = input.profile;
     const canNotify = !input.offer.contributions.some(({ ref }) => isKeywordLocalVersion(ref.parserVersion))
       && (match.status === 'eligible' || (match.indicative && policy.profile.showPotentialOffers === true));
-    const intent = canNotify ? scheduleNotification(policy.profile.notifications, match.indicative || comparisonIncomplete || policy.preferences?.instantExceptionalDeals === false
+    const intent = canNotify ? scheduleNotification(policy.profile.notifications, match.indicative || areaWarning(match)
+      || comparisonIncomplete || policy.preferences?.instantExceptionalDeals === false
         ? { status: 'incomparable' } : drop, now)
       : undefined;
     return { status: 'evaluated', evaluation, intent };

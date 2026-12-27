@@ -1,4 +1,5 @@
 import type { DealScore, FamilyEstimate, Money, OfferMatch, OfferVersion, PriceQuote } from '../domain';
+import { areaWarning } from '../domain';
 import { escapeHtml, safeUserFacingUrl, telegramHtmlLink } from '../security/telegram';
 
 const textLimit = 4096;
@@ -217,6 +218,7 @@ export function compareOfferSummary(input: OfferCardInput, history: boolean, obs
   const indicative = indicativePresentation(input, 180);
   const lines = [
     (history ? 'История · ' : '') + clean(route, 100) + (dates ? ' · ' + dates : ''),
+    ...districtWarnings(input),
     ...(indicative?.lines ?? [quoteLine(terms.quote, 'Цена источника ', 180, true)
       + (observedAt ? ' · ' + observedAt.slice(0, 10) : '')]),
     [terms.mealPlanId && 'питание ' + clean(terms.mealPlanId, 25),
@@ -240,7 +242,14 @@ export function compareOfferSummary(input: OfferCardInput, history: boolean, obs
   return lines.join('\n');
 }
 
-function matchLabel({ status, reasons }: OfferMatch): string {
+function districtWarnings(input: OfferCardInput): string[] {
+  const warnings = input.matches?.filter(match => match.versionId === input.offer.versionId).map(areaWarning);
+  return [...new Set(warnings)].flatMap(warning => warning ? [`⚠️ ${clean(warning, 180)}`] : []);
+}
+
+function matchLabel(match: OfferMatch): string {
+  const { status, reasons } = match;
+  if (status === 'eligible' && areaWarning(match)) return 'район нужно уточнить';
   const hard = reasons.filter(reason => reason.priority === 'hard' && reason.outcome !== 'met');
   return status === 'needs-evidence' && hard.length === 1 && hard[0].constraint === 'totalBudget'
     ? 'потенциальный вариант, бюджет не подтверждён' : matchLabels[status];
@@ -296,6 +305,7 @@ function renderCard(input: OfferCardInput, now: Date): RenderedCard & { plain: s
   };
 
   add((input.title && clean(input.title)) || tripLabel, true);
+  for (const warning of districtWarnings(input)) add(warning, true);
   for (const line of indicative?.lines ?? []) add(line);
   if (origin) add(`Откуда: ${origin}`);
   if (destination) add(`Куда: ${destination}`);
@@ -340,6 +350,7 @@ function renderCard(input: OfferCardInput, now: Date): RenderedCard & { plain: s
     const name = clean(profileNames?.get(match.profileId) ?? match.profileId, 80);
     if (!match.indicative) add(`Семья «${name}»: ${matchExplanation(match.estimate.explanation, quote)}`);
     for (const reason of match.reasons) {
+      if (reason.constraint === 'areaFallback') continue;
       if (match.indicative && !['searchIntent','wish'].includes(reason.constraint)) continue;
       add(`«${name}» · ${reasonLabels[reason.outcome]}: ${matchExplanation(reason.explanation, quote)}`);
     }
@@ -418,6 +429,8 @@ function compactCard(input: OfferCardInput): RenderedCard {
     if (plain) push(escapeHtml(plain), plain.length);
   };
   add(input.title || labels?.destination || terms.destinationId || 'Предложение', 75);
+  const warnings = districtWarnings(input);
+  if (warnings.length) add(warnings.join('; '), 150);
   if (indicative) {
     for (const line of indicative.lines) add(line, 235);
   } else if (quote) {

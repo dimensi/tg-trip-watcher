@@ -485,7 +485,7 @@ function editSearch(settings, choice, restored) {
   const timeVisibility = () => { time.parentElement.hidden = delivery.value !== 'digest'; };
   delivery.onchange = timeVisibility;
   timeVisibility();
-  checkbox(alerts,'Присылать варианты без итоговой цены на всех','potential',previous.showPotentialOffers ?? false);
+  checkbox(alerts,'Присылать варианты без итоговой цены на всех или с неподтверждённым районом на нужном курорте','potential',previous.showPotentialOffers ?? false);
   const named = () => [...form.querySelectorAll('[name]')];
   if (restored) for (const field of named()) {
     const saved = restored.fields[field.name];

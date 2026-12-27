@@ -11,7 +11,7 @@ import { createStage1HostPorts } from './runtime/parsing';
 import { readProductionPricing } from './runtime/productionPricing';
 import { publicPostPolicy, readProductionSources } from './runtime/productionSources';
 import { createTravelHostWithSources } from './runtime/sources';
-import { openAiWholePostTransport, wholePostParser } from './runtime/wholePost';
+import { openAiClient, wholePostParser } from './runtime/wholePost';
 import { channelPeerId, telegramSource } from './telegram/sourceMessage';
 import type { ApprovedTelegramPostLookup } from './runtime/sourcesManual';
 import type { RawSourceMessage } from './domain';
@@ -31,7 +31,9 @@ async function main() {
   if (enabled === '1' && (!key || !channels.length || channels.some(name => !/^[a-z][a-z0-9_]{3,31}$/i.test(name)))) {
     throw new Error('Whole-post parsing requires an OpenAI project key and explicit public channels');
   }
-  const transport = enabled === '1' && key ? openAiWholePostTransport(key) : undefined;
+  const client = enabled === '1' && key ? openAiClient(key) : undefined;
+  const transport: Parameters<typeof wholePostParser>[2] | undefined = client
+    ? (request, signal) => client.chat.completions.create(request, { signal }) : undefined;
 
   const data = dirname(process.env.SQLITE_PATH ?? './data/tours.db');
   if (transport) mkdirSync(data, { recursive: true });
@@ -42,7 +44,8 @@ async function main() {
       const lease = lookup?.({ kind: 'username', value: username.toLowerCase() });
       return lease?.authorized() === true && channelPeerId(lease.peer.channelId) === post.peerId;
     });
-  const searchAi = transport ? openSearchAi(join(data, 'search-assistant.sqlite'), transport, costs, authorizeWholePost) : undefined;
+  const searchAi = transport && client ? openSearchAi(join(data, 'search-assistant.sqlite'), transport, costs, authorizeWholePost,
+    (request, signal) => client.responses.create(request, { signal })) : undefined;
   try {
     await runTravelRuntime({
       openAiCosts: costs, searchAi, miniApp: readMiniAppConfig(process.env),

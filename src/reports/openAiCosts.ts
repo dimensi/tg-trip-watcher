@@ -9,7 +9,9 @@ const date = (now: number) => new Date(now + moscow).toISOString().slice(0, 10);
 type Outcome = 'ok' | 'invalid' | 'failed';
 type Totals = { requests: number; unknown: number; failed: number; invalid: number; input: number;
   cached: number; output: number; nanos: number };
-type Kind = 'dialogue' | 'keywords' | 'relevance' | 'post';
+type Kind = 'dialogue' | 'keywords' | 'relevance' | 'post' | 'hotel';
+// One Responses web_search invocation per hotel lookup, in addition to token usage.
+const webSearchNanos = 10_000_000;
 export class AiBudgetExceeded extends Error {
   constructor() { super('OpenAI daily budget exhausted'); }
 }
@@ -46,13 +48,18 @@ export function openOpenAiCosts(path: string, clock = Date.now) {
   const limit = Math.round(dollars * 1e9);
   const insert = db.prepare("INSERT INTO openai_attempts(started,outcome,kind,model,reserve,input_rate,cached_rate,output_rate) VALUES (?,'pending',?,?,?,?,?,?)");
   const spent = db.prepare('SELECT coalesce(sum(coalesce(nanos,reserve)),0) FROM openai_attempts WHERE started>=? AND started<?').pluck();
+  const hotelAttempts = db.prepare("SELECT count(*) FROM openai_attempts WHERE kind='hotel' AND started>=? AND started<?").pluck();
   const begin = db.transaction((kind: Kind, reserve: number) => {
     const now = clock(), start = dayStart(now);
+    if (kind === 'hotel') {
+      if (Number(hotelAttempts.get(start, start + day)) >= 5) throw new AiBudgetExceeded();
+      reserve += webSearchNanos;
+    }
     if ((spent.get(start, start + day) as number) + reserve > limit) throw new AiBudgetExceeded();
     return insert.run(now, kind, aiModel, reserve, aiReserve(1, 0), aiReserve(1, 0, 1), aiReserve(0, 1)).lastInsertRowid;
   });
   const finish = db.prepare("UPDATE openai_attempts SET outcome=?,input=?,cached=?,output=?,nanos=? WHERE id=? AND outcome='pending'");
-  const rates = db.prepare('SELECT input_rate, cached_rate, output_rate FROM openai_attempts WHERE id=?');
+  const rates = db.prepare('SELECT kind, input_rate, cached_rate, output_rate FROM openai_attempts WHERE id=?');
   const aggregate = db.prepare(`SELECT count(*) requests, count(*)-count(nanos) unknown, count(CASE WHEN outcome='failed' THEN 1 END) failed,
     count(CASE WHEN outcome='invalid' THEN 1 END) invalid, coalesce(sum(input),0) input, coalesce(sum(cached),0) cached,
     coalesce(sum(output),0) output, coalesce(sum(nanos),0) nanos FROM openai_attempts WHERE started>=? AND started<?`);
@@ -82,10 +89,11 @@ export function openOpenAiCosts(path: string, clock = Date.now) {
         finish.run(outcome, null, null, null, null, id);
         return;
       }
-      const rate = rates.get(id) as { input_rate: number; cached_rate: number; output_rate: number } | undefined;
+      const rate = rates.get(id) as { kind: Kind; input_rate: number; cached_rate: number; output_rate: number } | undefined;
       if (!rate) return;
       finish.run(outcome, input, cached, output,
-        (input - cached) * rate.input_rate + cached * rate.cached_rate + output * rate.output_rate, id);
+        (input - cached) * rate.input_rate + cached * rate.cached_rate + output * rate.output_rate
+          + (rate.kind === 'hotel' ? webSearchNanos : 0), id);
     },
     summary(now = clock()) {
       const today = dayStart(now);

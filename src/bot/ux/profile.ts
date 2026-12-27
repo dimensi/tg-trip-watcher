@@ -274,7 +274,7 @@ export type ProfileField = 'name' | 'delivery' | 'quiet' | 'potential';
 export type DraftField = ProfileField | { readonly tier: 'hard' | 'preferred'; readonly index: number };
 
 export const profileFields: Record<ProfileField, { label: string; hint: string }> = {
-  potential: { label: 'Варианты без итоговой цены', hint: 'Присылать варианты, если пока неизвестна цена на всех? Да или нет.' },
+  potential: { label: 'Потенциальные варианты', hint: 'Присылать варианты без итоговой цены на всех или с нужным курортом, но без подтверждения района? Да или нет.' },
   name: { label: 'Название', hint: 'Название поиска, до 80 символов' },
   delivery: { label: 'Когда присылать', hint: 'Напишите «сразу», «выкл» или время ежедневной сводки, например 09:00.' },
   quiet: { label: 'Когда не беспокоить', hint: 'Например, 23:00..08:00. «-» снимает ограничение.' },
@@ -626,6 +626,8 @@ export function describeProfile(draft: ProfileDraft): string {
   return [
     name || 'Новый поиск', searchSummary(profile),
     profile.intent?.summary,
+    profile.showPotentialOffers && profile.intent?.places.some(p => p.region && p.area)
+      && 'Telegram: если курорт совпадает, а район неизвестен, пришлю с предупреждением.',
     ...(profile.intent?.must.length ? ['Обязательно: ' + profile.intent.must.join('; ')] : []),
     ...(profile.intent?.prefer.length ? ['Желательно: ' + profile.intent.prefer.join('; ')] : []),
     fact('departureDates', 'любые') + ' · ' + fact('nights', 'любые'),

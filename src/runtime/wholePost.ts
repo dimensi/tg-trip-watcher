@@ -57,15 +57,19 @@ const instruction = [
   'hotelStars, checkedBags and flightStops are numeric facts stated inside this variant only. Never borrow from nearby variants or shared copy. Use 0 for explicitly no checked baggage or all flights direct, null for unspecified, conflicting, or directional-only facts. Baggage weight or hand luggage is not a checked bag count.',
   'For destination prefer the unique destination city or resort, including inside country parentheses; unknown names are allowed. Do not use an airport or transfer as the lodging area.',
   'Extract hotelName, stayArea, stayCountry and stayRegion wherever stated, verbatim. ALWAYS extract stayArea when a lodging district or beach is stated (e.g. «отель на пляже Сурин» → Сурин, «отель на Камале» → Камале). Include full names. Do not use a transfer, airport or excursion as stayArea.',
+  'Do not use hotel names or distance/proximity to a beach as location evidence. For «Пхукет, Kata Palm Resort, 500 м до пляжа Ката» stayArea is null, hotelName is Kata Palm Resort and the destination is Пхукет.',
   'departureMonth is YYYY-MM only when a departure period is explicitly given as a month, citing the month and year if present. Do not invent exact dates from a month or a week-long stay. A week means seven nights.',
 ].join(' ');
 
 type Field = 'text' | 'caption';
 type Transport = (request: ChatCompletionCreateParamsNonStreaming, signal?: AbortSignal) => Promise<ChatCompletion>;
-export function openAiWholePostTransport(apiKey: string): Transport {
-  const client = new OpenAI({ apiKey, baseURL: 'https://api.openai.com/v1', maxRetries: 0, timeout: 15_000,
+export function openAiClient(apiKey: string) {
+  return new OpenAI({ apiKey, baseURL: 'https://api.openai.com/v1', maxRetries: 0, timeout: 15_000,
     organization: null, project: null, webhookSecret: null,
     fetch: (input, init) => fetch(input, { ...init, redirect: 'error' }) });
+}
+export function openAiWholePostTransport(apiKey: string): Transport {
+  const client = openAiClient(apiKey);
   return (request, signal) => client.chat.completions.create(request, { signal });
 }
 
@@ -77,9 +81,14 @@ export function prepareWholePost(message: RawSourceMessage) {
     const scanned = scanInlineLinks(original);
     const replacements: { start: number; end: number; target?: string }[] =
       scanned.links.map(link => ({ ...link, target: captured.has(link.url) ? link.url : undefined }));
-    for (const { url, span } of message.entities.filter(entity => entity.field === name && entity.url)) {
+    for (const { url, span, kind } of message.entities.filter(entity => entity.field === name && entity.url)) {
       if (url && !replacements.some(link => link.start < span.end && span.start < link.end)) {
-        replacements.push({ ...span, target: isEligibleInlineUrl(url) ? url : undefined });
+        // A visible Telegram label such as "Пхукет" may be the only destination.
+        // Insert the placeholder after plain names, still masking URLs, prices and contacts.
+        const label = original.slice(span.start, span.end);
+        const visible = kind === 'MessageEntityTextUrl' && /^[\p{L}][\p{L}\p{M} ’'&-]{1,99}$/u.test(label)
+          && !scanned.masks.some(mask => mask.start < span.end && span.start < mask.end);
+        replacements.push({ start: visible ? span.end : span.start, end: span.end, target: isEligibleInlineUrl(url) ? url : undefined });
       }
     }
     for (const mask of scanned.masks) {
@@ -306,9 +315,11 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
       const proof = name && detail.success && detail.data.excerpt.includes(name)
         && fact({ ...detail.data, excerpt: name }, false);
       const locator = proof && proof.locators[0];
-      const sourceLine = detail.success && lines.get(detail.data.line)?.text;
-      if (!name || !proof || !locator || key === 'stayArea' && sourceLine
-        && /(?<!\p{L})(?:трансфер\p{L}*|аэропорт\p{L}*|экскурс\p{L}*)(?!\p{L})/iu.test(sourceLine)) {
+      if (!name || !proof || !locator) { lostFields++; continue; }
+      // A separate transfer clause must not erase "отель на Кароне" on the same line.
+      const clause = lines.get(detail.data.line)?.text.split(/[,;|]/u).find(part => part.includes(name));
+      if (key === 'stayArea' && clause
+        && /(?<!\p{L})(?:трансфер\p{L}*|аэропорт\p{L}*|экскурс\p{L}*)(?!\p{L})/iu.test(clause)) {
         lostFields++; continue;
       }
       terms[key] = name;

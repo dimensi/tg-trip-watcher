@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { sourceRevisionKey, type Money, type OfferMatch, type OfferVersion, type PriceQuote } from '../domain';
+import { areaWarning, confirmedMatch, sourceRevisionKey, type Money, type OfferMatch, type OfferVersion, type PriceQuote } from '../domain';
 import { absoluteDifference, compareAmounts, totalComponents } from '../intelligence/itineraries/money';
 import { placeName } from '../bot/ux/profile';
 import type { OwnerOfferDetails, TravelStore } from '../storage';
@@ -78,7 +78,7 @@ export function budgetReviewOf(match: OfferMatch & {
 function exactPrices(entries: Entry[], profileId?: string): Priced[] {
   if (!profileId) return [];
   return entries.flatMap(entry => {
-    const match = entry.details.matches.find(({ match }) => match.profileId === profileId && match.status === 'eligible');
+    const match = entry.details.matches.find(({ match }) => match.profileId === profileId && confirmedMatch(match));
     const estimate = match?.match.estimate;
     return match && estimate && (estimate.status === 'confirmed' || estimate.status === 'calculated')
       && boundedMoney(estimate.total)
@@ -95,7 +95,7 @@ function history(store: Store, ownerId: string, entries: Entry[], since: number,
   const charts: ReportSection[] = [];
   const seen = new Set<string>();
   for (const { details: { offer, matches } } of entries.slice(0, 16)) {
-    if (seen.has(offer.logicalOfferId) || !matches.some(({ match }) => match.status === 'eligible')) continue;
+    if (seen.has(offer.logicalOfferId) || !matches.some(({ match }) => confirmedMatch(match))) continue;
     seen.add(offer.logicalOfferId);
     const points = sameListingHistory(store, ownerId, offer, since, now, profileId, read);
     if (points.length < 2) continue;
@@ -109,7 +109,7 @@ function history(store: Store, ownerId: string, entries: Entry[], since: number,
     : [note('Нет двух подтверждённых ценовых наблюдений в одном объявлении при прежних условиях.')];
 }
 
-const eligible = ({ details }: Entry) => details.matches.some(({ match }) => match.status === 'eligible');
+const eligible = ({ details }: Entry) => details.matches.some(({ match }) => confirmedMatch(match));
 
 function sourcePrice({ details: { offer } }: Entry) {
   const quote = offer.terms.quote;
@@ -123,7 +123,7 @@ function telegramLink({ details }: Entry) {
 function card(entry: Entry, profileId?: string): Row {
   const { details: { offer, matches }, observed } = entry;
   const match = (profileId ? matches.find(({ match }) => match.profileId === profileId)
-    : matches.find(({ match }) => match.status === 'eligible') ?? matches[0])?.match;
+    : matches.find(({ match }) => confirmedMatch(match)) ?? matches[0])?.match;
   const potential = !eligible(entry);
   const indicative = potential ? match?.indicative ?? matches.find(({ match }) => match.indicative)?.match.indicative : undefined;
   const review = potential && match ? budgetReviewOf(match) : undefined;
@@ -135,10 +135,11 @@ function card(entry: Entry, profileId?: string): Row {
       : `${money(estimate.total)} · ${estimate.status === 'confirmed' ? 'семейный итог' : 'семейный расчёт'}`
     : undefined;
   const link = review?.postUrl ?? indicative?.postUrl ?? telegramLink(entry);
-  const status = potential ? 'Ориентир · сумма на состав не подтверждена' : undefined;
+  const warning = match && areaWarning(match);
+  const status = potential && match?.status !== 'eligible' ? 'Ориентир · сумма на состав не подтверждена' : undefined;
   const explicitChild = indicative?.sourceChildPriceUnresolved ? 'Источник: цену для ребёнка уточняйте' : undefined;
   return { label: potential ? `Ориентир · ${label(offer)}` : label(offer), value: quote ? quoteValue(quote) : familyTotal ?? 'Исходная цена неизвестна',
-    detail: [familyTotal && quote && familyTotal, status, explicitChild, link, `Наблюдение ${date(observed)}`].filter(Boolean).join(' · ') };
+    detail: [warning, familyTotal && quote && familyTotal, status, explicitChild, link, `Наблюдение ${date(observed)}`].filter(Boolean).join(' · ') };
 }
 
 function observed(offer: OfferVersion, fields: (keyof OfferVersion['evidence'])[]) {

@@ -525,7 +525,7 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   assert.match(f.sends[0].text, /с человека/u);
   assert.equal(fallbackCalls, 0);
   assert.equal(attempts, 2);
-  f.live(telegram(38, 'ОАЭ (Шарджа), отель Ocean View\nВылет в январе на неделю, вариант 15.01.2027\nот 33300₽ на чел.\nНеизвестныйкурорт\nТрансфер в аэропорт Шарджа'));
+  f.live(telegram(38, 'ОАЭ (Шарджа), отель Ocean View, трансфер в Дубай\nВылет в январе на неделю, вариант 15.01.2027\nот 33300₽ на чел.\nНеизвестныйкурорт\nТрансфер в аэропорт Шарджа'));
   await until(() => f.results().some(result => result.revision.post.messageId === '38'));
   const sharjah = f.results().find(result => result.revision.post.messageId === '38')!.candidates;
   assert.equal(sharjah.length, 2);

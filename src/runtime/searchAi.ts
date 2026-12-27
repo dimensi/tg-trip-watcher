@@ -9,6 +9,7 @@ import { aiModel, aiReasoning, aiReserve } from './aiModel';
 import { cleanKeywords, matchesKeywords } from './searchTerms';
 import { searchDialogue, type DialogueTopic } from './searchDialogue';
 import { createRelevance } from './searchRelevance';
+import { hotelDistrict, type HotelSearch } from './hotelDistrict';
 
 export { cleanKeywords, matchesKeywords } from './searchTerms';
 export type SearchDraftChoice = {
@@ -22,7 +23,7 @@ const knownForeignPlaces = stage1ForeignDestinations.flatMap(id => cleanKeywords
 const scopeOf = (destinations: readonly string[]) => JSON.stringify([...new Set(destinations)].sort());
 
 export function openSearchAi(path: string, transport?: Transport, costs?: Pick<OpenAiCosts,'begin'|'finish'>,
-  authorizeReplay?: (message: RawSourceMessage) => boolean) {
+  authorizeReplay?: (message: RawSourceMessage) => boolean, hotelSearch?: HotelSearch) {
   const db = new Database(path, { timeout: 1000 });
   db.pragma('journal_mode = WAL');
   db.exec(`CREATE TABLE IF NOT EXISTS search_keywords (scope TEXT PRIMARY KEY, words TEXT);
@@ -109,7 +110,7 @@ export function openSearchAi(path: string, transport?: Transport, costs?: Pick<O
 
   return {
     get, generate,
-    assess: createRelevance(db, run, authorizeReplay, get),
+    assess: createRelevance(db, run, authorizeReplay, get, hotelSearch && costs ? hotelDistrict(db, hotelSearch, costs) : undefined),
     set(owner: string, id: string, destinations: readonly string[], keywords: readonly string[]) {
       edit.run(owner,id,scopeOf(destinations),JSON.stringify(cleanKeywords(keywords)));
     },

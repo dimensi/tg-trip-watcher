@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { sourceRevisionKey, type Money } from '../domain';
+import { areaWarning, confirmedMatch, sourceRevisionKey, type Money } from '../domain';
 import { compareAmounts } from '../intelligence/itineraries/money';
 import { budgetReviewOf, quoteUnit, quoteValue } from '../reports/projection';
 import { isDeepStrictEqual } from 'node:util';
@@ -80,9 +80,10 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
   };
   const project = (input: OwnerCardInput) => {
     const card = projectOfferCard(input, new Date(clock()));
-    const eligible = input.matches?.some(({status}) => status === 'eligible');
+    const eligible = input.matches?.some(confirmedMatch);
     const review = !eligible && input.matches?.map(budgetReviewOf).find(Boolean);
     const body = review ? [
+      ...(input.matches?.flatMap(match => areaWarning(match) ? [`⚠️ ${areaWarning(match)}`] : []) ?? []),
       'Требует уточнения · сумма на весь состав неизвестна',
       quoteValue(review.quote),
       review.reason === 'multi-offer-post' ? 'В публикации несколько вариантов: уточните, к какому относится цена.' : 'Уточните единицу цены у источника.',
@@ -117,10 +118,11 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
           for (const {offer,matches} of page.offers) {
             const match = matches[0]?.match;
             if (!match) continue;
-            if (match.status === 'eligible') found++;
+            const confirmed = confirmedMatch(match);
+            if (confirmed) found++;
             else indicative++;
             const estimate = match.estimate;
-            if (match.status === 'eligible' && (estimate.status === 'confirmed' || estimate.status === 'calculated')
+            if (confirmed && (estimate.status === 'confirmed' || estimate.status === 'calculated')
               && estimate.inputs.every(input => offer.contributions.some(contribution => isDeepStrictEqual(input,contribution))))
               add(family,`${estimate.total.currency} · на весь состав (${estimate.status === 'confirmed' ? 'итог' : 'расчёт'})`,estimate.total);
             const quote = budgetReviewOf(match)?.quote ?? match.indicative?.quote

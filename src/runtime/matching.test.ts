@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { RawSourceMessage } from '../domain';
+import type { RawSourceMessage, SearchProfile } from '../domain';
 import type { FamilyPricingOperand } from '../pricing';
 import type { EvaluationInput, ReadyParse } from '../services/travelPorts';
 import { iso, now, parsed, raw } from '../services/travelTestFixtures';
 import { fixture, profile } from './matchingTestFixtures';
 import { openSearchAi } from './searchAi';
+import { openOpenAiCosts } from '../reports/openAiCosts';
+import { formatOfferCard, formatOfferClaimDigest } from '../notifier/presentation';
+import type { HotelSearch } from './hotelDistrict';
 import type { ChatCompletion } from 'openai/resources/chat/completions';
 
 function checkout(message: RawSourceMessage, amount = '120', children?: number): ReadyParse {
@@ -143,6 +146,93 @@ async function verifyStayIntent(t: import('node:test').TestContext) {
   await f.flush();
   assert.equal(calls, 4);
   assert.equal(f.runtime.storage.listMatches('owner').filter(m => m.match.status === 'eligible').length, 0);
+  await verifyDistrictAlerts(t, search);
+}
+
+async function verifyDistrictAlerts(t: import('node:test').TestContext, search: SearchProfile) {
+  let clock = now;
+  const costs = openOpenAiCosts(':memory:', () => clock);
+  const lookups: { hotel: string }[] = [];
+  const url = 'https://hotel.example/location';
+  const ai = openSearchAi(':memory:', async request => {
+    const payload = JSON.parse(String(request.messages[1].content));
+    assert.doesNotMatch(payload.variant, /https:|agency/u);
+    if (payload.variant.includes('[L1]')) assert.match(payload.variant, /Пхукет\[L1\]/u);
+    return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+      placeIndex: 0, location: { outcome: 'region', quote: 'Пхукет' }, must: [], prefer: [],
+    }) } }], usage: { prompt_tokens: 60, completion_tokens: 20, total_tokens: 80 } } as ChatCompletion;
+  }, costs, () => true, async request => {
+    const { hotel } = JSON.parse(String(request.input));
+    lookups.push({ ...JSON.parse(String(request.input)), limit: request.max_tool_calls });
+    if (hotel === 'Timeout Resort') throw new Error('transport failed');
+    const other = hotel === 'Other Resort';
+    const placeText = other ? 'Karon Beach' : 'Kata';
+    return { status: 'completed', output_text: JSON.stringify({ status: other ? 'elsewhere' : 'match',
+      evidence: other || hotel === 'Road Resort' ? 'address' : 'located-in', placeText,
+      quote: other ? '562 Patak Road, Karon Beach, Phuket' : hotel === 'Road Resort' ? '60 Kata Road, Karon, Muang'
+        : hotel === 'Nearby Resort' ? 'minutes away from Kata Beach' : `Located in ${placeText}`,
+      url: hotel === 'Uncited Resort' ? 'https://unknown.example/' : url }),
+      output: [{ type: 'web_search_call', status: 'completed', action: { type: 'search', sources: [{ type: 'url', url }] } }],
+      usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150 } } as Awaited<ReturnType<HotelSearch>>;
+  });
+  t.after(async () => { await ai.close(); costs.close(); });
+  const f = fixture(t, message => {
+    const result = checkout(message, String(100 + Number(message.revision.post.peerId)));
+    const candidate = result.candidates[0];
+    const text = message.text!;
+    const evidence = { state: 'observed' as const, locators: [{
+      kind: 'text' as const, field: 'text' as const, revision: message.revision, span: { start: 0, end: text.length },
+    }] };
+    candidate.evidence.tripType = text.includes('\n') ? { ...evidence, locators: [
+      { ...evidence.locators[0], span: { start: 0, end: text.indexOf('\n') } },
+    ] } : evidence;
+    const hotel = text.match(/[A-Z][a-z]+ Resort/u)?.[0];
+    if (hotel) { candidate.terms.hotelName = hotel; candidate.evidence.hotelName = evidence; }
+    const area = text.match(/Карон|Ката Ной/u)?.[0];
+    if (area) { candidate.terms.stayArea = area; candidate.evidence.stayArea = evidence; }
+    return result;
+  }, { assess: ai.assess });
+  f.runtime.pipeline.bindRecipient('owner', '101');
+  assert.ok(f.add({ ...search, showPotentialOffers: true }));
+  const posts = ['Пхукет из Петербурга', 'Пхукет — Palm Resort', 'Пхукет — Other Resort', 'Пхукет — Nearby Resort',
+    'Пхукет — Карон', 'Пхукет — Timeout Resort', 'Пхукет — Road Resort', 'Пхукет — Palm Resort', 'Пхукет — Sixth Resort',
+    'Пхукет — Ката Ной', 'Паттайя, тур\nПхукет — Palm Resort', 'Паттайя, тур', 'Пхукет — Other Resort'];
+  for (const [i, text] of posts.entries()) {
+    const old = i === posts.length - 1;
+    f.runtime.pipeline.acceptMessage({ ...raw(String(i + 1)), postedAt: iso(Date.now() - (old ? 2 * 86400000 : 0)), text,
+      entities: i ? [] : [{ kind: 'MessageEntityTextUrl', field: 'text', span: { start: 0, end: 6 }, url: 'https://agency.example' }] });
+    await f.flush();
+  }
+  assert.deepEqual(lookups, ['Palm Resort', 'Other Resort', 'Nearby Resort', 'Timeout Resort', 'Road Resort']
+    .map(hotel => ({ hotel, country: 'Таиланд', region: 'Пхукет', areas: ['Ката'], limit: 1 })));
+  const delivered = f.sends.flatMap(send => send.cards);
+  assert.deepEqual(delivered.map(card => card.offer.contributions[0].ref.revision.post.peerId), ['1','2','4','6','7','8','9']);
+  const matches = f.runtime.storage.listMatches('owner').map(row => row.match);
+  assert.equal(matches.length, posts.length);
+  assert.equal(matches.filter(m => m.status === 'ineligible').length, 2, 'known wrong hotel remains excluded on replay');
+  for (const { offer } of delivered) {
+    const input = { offer, matches: matches.filter(m => m.versionId === offer.versionId) };
+    const card = formatOfferCard(input).text;
+    if (offer.terms.hotelName === 'Palm Resort') {
+      assert.match(card, /Kata — hotel.example/u);
+      assert.doesNotMatch(card, /район Ката не подтверждён/u);
+    } else {
+      assert.match(card, /Пхукет · район Ката не подтверждён/u);
+      assert.match(formatOfferClaimDigest([input])!.message.text, /район Ката не подтверждён/u);
+    }
+  }
+  assert.match(costs.summary(), /hotel · gpt-6-luna: 5 запросов, ≈ \$0\.040140/u);
+  clock += 86400000;
+  f.runtime.pipeline.acceptMessage({ ...raw('14'), postedAt: new Date().toISOString(), text: 'Пхукет — Uncited Resort' });
+  await f.flush();
+  assert.deepEqual(lookups.slice(5).map(query => query.hotel).sort(), ['Sixth Resort', 'Uncited Resort']);
+  assert.equal(f.sends.flatMap(send => send.cards).length, delivered.length + 1);
+  assert.ok(f.runtime.storage.listMatches('owner').some(({ match }) => match.versionId === f.sends.at(-1)!.cards[0].offer.versionId
+    && match.reasons.some(reason => reason.constraint === 'areaFallback')));
+  f.add({ ...search, showPotentialOffers: true, intent: { ...search.intent!, must: ['Первая линия'] } }, 1);
+  await f.flush();
+  assert.equal(f.runtime.storage.listMatches('owner').filter(m => m.match.status === 'eligible').length, 0);
+  assert.equal(f.sends.flatMap(send => send.cards).length, delivered.length + 1);
 }
 
 test('SQLite family budget uses a timely injected FX rate and reevaluates when the authority lacks one', async (t) => {

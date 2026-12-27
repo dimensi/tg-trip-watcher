@@ -52,6 +52,10 @@ export const OfferMatchSchema = OfferMatchRefSchema.extend({
 }, { path: ['status'], message: 'Match status must agree with hard constraint outcomes' });
 export type OfferMatch = z.infer<typeof OfferMatchSchema>;
 
+export const areaWarning = (match: OfferMatch) =>
+  match.reasons.find(reason => reason.constraint === 'areaFallback')?.explanation;
+export const confirmedMatch = (match: OfferMatch) => match.status === 'eligible' && !areaWarning(match);
+
 export const PriceObservationSchema = z.strictObject({
   id,
   versionId: id,

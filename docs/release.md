@@ -21,7 +21,7 @@ usernames without `@`. Each source needs a matching active channel lease.
 With the flag unset or at `0`, the existing parser remains active. Other channels
 continue using the configured parser. When there are no enabled searches, approved
 Telegram channels still ingest and parse locally without paid whole-post requests.
-Manual previews and the parse CLI remain available. AI searches require explicit
+Manual previews and the parse CLI remain available. Exact matches require explicit
 evidence of the requested stay area. TEZ checks the provider's hotel location
 before selecting prices; unverified districts or unsupported mandatory wishes
 cannot qualify. Older searches retain their existing structured criteria.
@@ -38,9 +38,23 @@ only confirmation saves it. Approved channel posts are filtered locally against
 literal keywords. The evaluation worker checks each surviving variant against
 mandatory and preferred wishes, using only the masked variant and route evidence.
 Decisions are cached by source revision, variant, criteria, prompt and model.
-Without evidence these searches fail closed. Changing only notification settings
+Changing only notification settings
 reuses cached decisions. `TRIP_OPENAI_MODEL` selects the priced model; the default
 is `gpt-6-luna`. Jobs parked by the OpenAI cap resume on the next Moscow day.
+
+For Telegram packages and hotels, **Потенциальные варианты** also allows a
+confirmed resort with an unknown district. Cards flag the missing district.
+An explicitly different district or a missing mandatory wish still disqualifies
+the offer. A transfer, nearby beach or hotel name alone is not lodging evidence.
+For a named hotel in a confirmed resort, Luna can check the district using one
+web search. Only the property name and geography are supplied, not the ad,
+booking link or traveler details. The bot does not open agency links.
+
+Only posts from the last 24 hours can initiate a lookup. The limit is five
+attempts per Moscow day within the shared budget. `/costs` includes `hotel`
+at $0.01 per search plus tokens. Results with a cited location are cached for
+30 days; unresolved results for a day and failures for ten minutes. If web
+search is unavailable or capped, the district stays unconfirmed.
 
 ## Verification and limitations
 

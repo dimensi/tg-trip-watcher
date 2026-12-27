@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { AttributedCandidate } from '../domain';
 import { compareDecimal, type Money } from '../domain/price';
+import { normalizeStage1Geo } from '../parser/stage1Vocabulary';
 
 export interface TezQuote {
   hotel: string;
   tour: string;
+  /** tour plus every earlier id of the same tour under other search scopes; quotes stored before the stable id lack it. */
+  tourKeys?: string[];
   name: string;
   resort?: string;
   stayCountry?: string;
@@ -12,6 +15,8 @@ export interface TezQuote {
   stayArea?: string;
   origin?: string;
   adults?: number;
+  /** Verified quoted children; absent in quotes stored before composition joined the stable id. */
+  children?: number;
   stars?: number;
   meal?: string;
   room?: string;
@@ -53,6 +58,9 @@ export const tezFlightNote = (external: boolean) => external
   ? 'Перелёт подбирается отдельно.'
   : 'Пакет · рейс не подтверждён.';
 
+const tezTourHash = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+const tezScopeId = (place: unknown) => typeof place === 'string' ? normalizeStage1Geo(place, 'route')?.id : undefined;
+
 export function tezQuote({ terms }: AttributedCandidate['candidate'], facts: Record<string, unknown>, observedAt: string): TezQuote | undefined {
   const { propertyId, roomId, mealPlanId, checkInDate, nights, originId, destinationId, transferIncluded, hotelStars, quote } = terms;
   const external = facts['price.externalFlights'];
@@ -60,15 +68,28 @@ export function tezQuote({ terms }: AttributedCandidate['candidate'], facts: Rec
   if (!propertyId || !url || !roomId || !mealPlanId || !checkInDate || nights === undefined || quote?.original.kind !== 'exact'
     || typeof external !== 'boolean') return;
   const adults = quote.quotedParty?.adults;
-  // Keep historical DBL ignores and price-drop keys, but never compare SGL against DBL.
-  const tour = createHash('sha256').update(JSON.stringify([propertyId, roomId, mealPlanId, checkInDate, nights,
-    originId, destinationId, facts['tour.typeId'], external, transferIncluded, facts['price.insurance'],
-    ...(adults === 1 ? ['SGL'] : [])])).digest('hex');
+  const children = quote.quotedParty?.children;
+  // Key the observed route, stay and party, not the scope (e.g. HKT vs TH) that found them.
+  const stay = [propertyId, roomId, mealPlanId, checkInDate, nights];
+  const variant = [facts['tour.typeId'], external, transferIncluded, facts['price.insurance'],
+    ...(adults === 1 ? ['SGL'] : [])];
+  const countryId = facts['route.countryId'];
+  const destination = typeof countryId === 'number'
+    ? typeof facts['tour.regionId'] === 'number' ? [countryId, facts['tour.regionId']] : [countryId]
+    : destinationId;
+  const tour = tezTourHash([...stay, typeof facts['route.cityId'] === 'number' ? facts['route.cityId'] : originId,
+    destination, adults, children, ...variant]);
+  // Only anonymous adult alerts existed before stable IDs. A family never inherits a DBL hide.
+  const scopes = new Set(children ? [] : [destinationId, tezScopeId(facts['stay.region']), tezScopeId(facts['stay.country']),
+    typeof facts['stay.country'] === 'string' ? facts['stay.country'] : undefined]
+    .filter((scope): scope is string => typeof scope === 'string'));
+  const tourKeys = [...new Set([tour,
+    ...[...scopes].map(scope => tezTourHash([...stay, originId, scope, ...variant]))])];
   const name = facts['hotel.name'];
   const resort = typeof facts['stay.region'] === 'string' ? facts['stay.region']
     : typeof facts['tour.regionName'] === 'string' ? facts['tour.regionName'] : undefined;
-  return { hotel: propertyId, tour, name: typeof name === 'string' ? name : `Отель TEZ №${propertyId.slice(4)}`,
-    resort, adults, origin: typeof facts['route.cityName'] === 'string' ? facts['route.cityName'] : originId,
+  return { hotel: propertyId, tour, tourKeys, name: typeof name === 'string' ? name : `Отель TEZ №${propertyId.slice(4)}`,
+    resort, adults, children, origin: typeof facts['route.cityName'] === 'string' ? facts['route.cityName'] : originId,
     stayCountry: typeof facts['stay.country'] === 'string' ? facts['stay.country'] : undefined,
     stayRegion: typeof facts['stay.region'] === 'string' ? facts['stay.region'] : undefined,
     stayArea: typeof facts['stay.area'] === 'string' ? facts['stay.area'] : undefined,

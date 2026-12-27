@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { renderMobilePng } from '../reports/render';
+import { TezRotation } from './tezRotation';
 import { tezFlightNote, tezHotelName, tezMeal, tezPrice, tezStay, type TezQuote } from '../sources/tezQuote';
 
 const pageOrigin = 'https://www.tez-tour.com';
@@ -35,14 +36,15 @@ async function read(request: typeof fetch, url: string, signal: AbortSignal, max
 }
 
 /** A deliberately narrow interpretation of the hotel's own location field. */
-export function createTezHotelAreas(request = globalThis.fetch) {
+export function createTezHotelAreas(request = globalThis.fetch, clock = Date.now) {
   const cache = new Map<string, { expires: number; area?: string }>();
-  return async (hotel: string, signal: AbortSignal, admit: () => Promise<boolean>): Promise<string | undefined> => {
-    const id = /^tez:([1-9]\d*)$/u.exec(hotel)?.[1];
-    if (!id || signal.aborted) return;
+  const rotation = new TezRotation();
+  const lookup = async (id: string, signal: AbortSignal, admit: () => Promise<boolean>): Promise<string | undefined> => {
+    if (!/^[1-9]\d*$/u.test(id) || signal.aborted) return;
     const saved = cache.get(id);
-    if (saved && saved.expires > Date.now()) return saved.area;
+    if (saved && saved.expires > clock()) return saved.area;
     if (!await admit() || signal.aborted) return;
+    rotation.attempted(id);
     let area: string | undefined;
     try {
       const page = await read(request, `${pageOrigin}/hotel.html?id=${id}`,
@@ -57,8 +59,16 @@ export function createTezHotelAreas(request = globalThis.fetch) {
     if (signal.aborted) return;
     cache.delete(id);
     if (cache.size >= 128) cache.delete(cache.keys().next().value!);
-    cache.set(id, { area, expires: Date.now() + (area ? 3_600_000 : 300_000) });
+    cache.set(id, { area, expires: clock() + (area ? 3_600_000 : 300_000) });
     return area;
+  };
+  return async (hotels: number[], signal: AbortSignal, admit: () => Promise<boolean>) => {
+    const areas = new Map<number, string>();
+    for (const id of rotation.ordered(hotels, String)) {
+      const area = await lookup(String(id), signal, admit);
+      if (area) areas.set(id, area);
+    }
+    return areas;
   };
 }
 

@@ -1,20 +1,15 @@
 import type { SearchProfile } from '../domain';
 import { normalizeStage1Geo, stage1CityWithinCountry } from '../parser/stage1Vocabulary';
+import { sameTezPlace, sameTezRegion, tezGeo as geo, tezRegionId, tezRegionSuggestion, tezZoneParent } from '../sources/tezGeo';
 import type { createTezSource, TezLocation, TezRoute } from '../sources';
+import { TezRotation } from './tezRotation';
 
 type Source = ReturnType<typeof createTezSource>;
 type References = Awaited<ReturnType<Source['references']>>;
 type Resorts = Awaited<ReturnType<Source['byCountry']>>;
 const regionNames = new Intl.DisplayNames('ru', { type: 'region' });
 const routeKey = (route: TezRoute) => `${route.cityId}:${route.countryId}`;
-const geo = (name: string) => normalizeStage1Geo(name, 'route')?.id;
-const normalized = (name: string) => name.trim().toLowerCase().replaceAll('ё', 'е').replace(/[\s-]+/gu, ' ');
-
-export function sameTezPlace(a: string, b: string) {
-  if (normalized(a) === normalized(b)) return true;
-  const id = geo(a);
-  return id !== undefined && id === geo(b);
-}
+type StayRoute = TezRoute & { tourId?: number };
 
 function unique<T>(items: T[]) {
   return items.length === 1 ? items[0] : undefined;
@@ -25,6 +20,7 @@ export class TezCatalog {
   private refs?: References;
   private refreshed = 0;
   private resorts = new Map<string, Resorts>();
+  private readonly rotation = new TezRotation();
 
   private targets(profile: SearchProfile) {
     const { hard, intent } = profile;
@@ -34,7 +30,8 @@ export class TezCatalog {
         : { country: /^[A-Z]{2}$/.test(id) ? regionNames.of(id) ?? id : id, region: null };
     });
     return (hard.originIds ?? []).flatMap(origin => places.map(place => {
-      const city = unique(this.refs?.cities.filter(c => sameTezPlace(c.name, origin)) ?? []);
+      const departure = normalizeStage1Geo(origin, 'route')?.id ?? origin;
+      const city = unique(this.refs?.cities.filter(c => sameTezPlace(c.name, departure)) ?? []);
       const country = unique(this.refs?.countries.filter(c => sameTezPlace(c.name, place.country)) ?? []);
       if (!city || !country) return;
       return { cityId: city.cityId, countryId: country.countryId, region: place.region };
@@ -55,24 +52,27 @@ export class TezCatalog {
       }
     }
     // Only request the city/country pairs needed for a specific stay. Never send profile text or DOB.
-    const attempted = new Set<string>();
+    const pending = new Map<string, TezRoute>();
     for (const profile of profiles) {
       for (const target of this.targets(profile)) {
         if (!target?.region) continue;
         const key = routeKey(target);
-        if (this.resorts.has(key) || attempted.has(key)) continue;
-        if (attempted.size >= 4) { count('catalog-cycle-limit'); return; }
-        attempted.add(key);
-        try {
-          const { cityId, countryId } = target;
-          this.resorts.set(key, await source.byCountry({ cityId, countryId }));
-        } catch { count('resorts-failed'); }
+        if (!this.resorts.has(key)) pending.set(key, { cityId: target.cityId, countryId: target.countryId });
       }
+    }
+    if (pending.size > 4) count('catalog-cycle-limit');
+    for (const route of this.rotation.ordered([...pending.values()], routeKey).slice(0, 4)) {
+      const key = routeKey(route);
+      this.rotation.attempted(key);
+      try {
+        this.resorts.set(key, await source.byCountry(route));
+      } catch { count('resorts-failed'); }
     }
   }
 
   resolve(profile: SearchProfile) {
-    const routes = new Map<string, TezRoute & { tourId?: number }>();
+    const routes = new Map<string, StayRoute>();
+    const suggestions = new Set<string>();
     let clipped = false;
     let missing = !this.refs;
     let unknownRegion = false;
@@ -83,24 +83,31 @@ export class TezCatalog {
       if (!region) { routes.set(key, { cityId, countryId }); continue; }
       const resorts = this.resorts.get(key);
       if (!resorts) { missing = clipped = true; continue; }
-      const resort = unique(resorts.filter(r => sameTezPlace(r.name, region)));
-      if (!resort || !unique(resorts.filter(r => r.tourId === resort.tourId))) {
+      const exact = resorts.filter(r => sameTezRegion(r.name, region));
+      const matches = exact.length ? exact : resorts.filter(r => {
+        const parent = tezZoneParent(r.name, resorts);
+        return parent && sameTezRegion(parent, region);
+      });
+      if (exact.length > 1 || !matches.length || matches.some(match => !unique(resorts.filter(r => r.tourId === match.tourId)))) {
         unknownRegion = clipped = true;
+        for (const { name } of resorts) if (tezRegionSuggestion(name, region)) suggestions.add(name);
         continue;
       }
-      routes.set(`${key}:${resort.tourId}`, { cityId, countryId, tourId: resort.tourId });
+      for (const { tourId } of matches) routes.set(`${key}:${tourId}`, { cityId, countryId, tourId });
     }
     const status = missing ? 'catalog-unavailable' : unknownRegion ? 'unsupported-region' : 'unsupported-route';
-    return { routes: [...routes.values()], clipped, status } as const;
+    return { routes: [...routes.values()], clipped, status, suggestions: [...suggestions].slice(0, 3) } as const;
   }
 
-  location(route: TezRoute & { tourId?: number }): TezLocation | undefined {
+  location(route: StayRoute): TezLocation | undefined {
     const city = unique(this.refs?.cities.filter(c => c.cityId === route.cityId) ?? []);
     const country = unique(this.refs?.countries.filter(c => c.countryId === route.countryId) ?? []);
-    const region = route.tourId && unique(this.resorts.get(routeKey(route))?.filter(r => r.tourId === route.tourId) ?? [])?.name;
+    const resorts = this.resorts.get(routeKey(route)) ?? [];
+    const region = route.tourId && unique(resorts.filter(r => r.tourId === route.tourId))?.name;
     if (!city || !country || (route.tourId && !region)) return;
+    const parentRegion = region ? tezZoneParent(region, resorts) : undefined;
     return { cityId: city.cityId, countryId: country.countryId, tourId: route.tourId, region: region || undefined,
-      origin: city.name, originId: geo(city.name) ?? city.name, country: country.name,
-      destinationId: (region && geo(region)) || geo(country.name) || country.name };
+      origin: city.name, originId: geo(city.name) ?? city.name, country: country.name, parentRegion,
+      destinationId: region ? tezRegionId(region) : geo(country.name) ?? country.name };
   }
 }

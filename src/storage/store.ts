@@ -1981,38 +1981,6 @@ export class TravelStore {
   }
 
   /** Private provisional observations. Callers supply only the owner's currently consented scopes. */
-  public listTezFamilyQuotes(scopes: readonly { scope: string; query: string }[]) {
-    if (!scopes.length) return [];
-    const now = this.clock();
-    const rows = this.all<{ scope: string; candidate: string; observed: number; status: string | null }>(`
-      WITH scoped AS (
-        SELECT json_extract(i.message,'$.structuredFacts."request.familyScope"') AS scope,
-          json_extract(i.message,'$.structuredFacts."hotel.reportedAvailability"') AS status,
-          json_extract(r.result,'$.candidates[0]') AS candidate, i.key,
-          (SELECT max(o.observed) FROM raw_observations o WHERE o.revision=i.key) AS observed
-        FROM parse_results r JOIN inbox i ON i.key=r.revision
-        WHERE ${indicativeTez}
-          AND json_extract(r.result,'$.candidates[0].terms.tripType')='package'
-          AND json_extract(r.result,'$.candidates[0].terms.quote.period')='stay'
-          AND json_extract(r.result,'$.candidates[0].terms.checkInDate') >= ?
-          AND EXISTS (SELECT 1 FROM json_each(?) requested
-            WHERE json_extract(requested.value,'$.scope')=json_extract(i.message,'$.structuredFacts."request.familyScope"')
-              AND json_extract(requested.value,'$.query')=json_extract(i.message,'$.structuredFacts."request.queryScope"'))
-      ), ranked AS (
-        SELECT *, row_number() OVER (PARTITION BY scope ORDER BY observed DESC,
-          CASE WHEN status IN ('unavailable','on-request') THEN 0 ELSE 1 END, key) AS latest
-        FROM scoped WHERE observed > ? AND observed <= ?
-      )
-      SELECT scope,candidate,observed,status FROM ranked WHERE latest=1
-        AND coalesce(status,'unknown') NOT IN ('unavailable','on-request') ORDER BY observed DESC,key LIMIT 8`,
-    iso(now).slice(0, 10), JSON.stringify(scopes), now - 86_400_000, now);
-    return rows.flatMap(({ scope, candidate, observed, status }) => {
-      const { terms: { checkInDate, quote } } = decode<AttributedCandidate['candidate']>(candidate);
-      return checkInDate && quote?.original.kind === 'exact'
-        ? [{ scope, checkIn: checkInDate, price: quote.original.amount, observedAt: iso(observed), status }] : [];
-    });
-  }
-
   public listTezIndicativeQuotes(scope: string, queries: readonly string[]) {
     if (!queries.length) return [];
     const now = this.clock();

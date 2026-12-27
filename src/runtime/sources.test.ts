@@ -197,24 +197,28 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
 }
 
 test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores across retries and restart', async t => {
-  let lookups = 0;
+  let time = 0;
+  const lookups: string[] = [];
   const areaLookup = createTezHotelAreas(async url => {
-    lookups++;
-    const id = new URL(String(url)).searchParams.get('id');
-    const location = id === '1' ? 'в районе Ката, в 850 м от пляжа Карон'
+    const id = new URL(String(url)).searchParams.get('id')!;
+    lookups.push(id);
+    const location = id === '5' || id === '4' ? 'в районе Ката, в 850 м от пляжа Карон'
       : id === '2' ? 'трансфер в районе Ката, в 1 км от пляжа'
         : 'в 500 м от пляжа Ката, трансфер в район Ката';
     return new Response(`HOTEL_ID = ${id === '4' ? '1' : id},<p><b>Расположение:</b><br> ${location}</p>`,
       { headers: { 'content-type': 'text/html' } });
-  });
-  const admit = async () => true;
-  assert.equal(await areaLookup('tez:1', new AbortController().signal, admit), 'Ката');
-  assert.equal(await areaLookup('tez:1', new AbortController().signal, admit), 'Ката');
-  assert.equal(await areaLookup('tez:2', new AbortController().signal, admit), undefined);
-  assert.equal(await areaLookup('tez:3', new AbortController().signal, admit), undefined);
-  assert.equal(await areaLookup('tez:4', new AbortController().signal, admit), undefined);
-  assert.equal(await areaLookup('tez:5', new AbortController().signal, async () => false), undefined);
-  assert.equal(lookups, 4, 'property facts and negative lookups are cached, and admission is enforced');
+  }, () => time);
+  const signal = new AbortController().signal;
+  const cycle = () => {
+    let budget = 4;
+    return areaLookup([1, 2, 3, 4, 5], signal, async () => budget-- > 0);
+  };
+  assert.equal((await cycle()).size, 0);
+  assert.deepEqual(lookups, ['1', '2', '3', '4']);
+  time += 15 * 60_000;
+  assert.deepEqual(await cycle(), new Map([[5, 'Ката']]));
+  assert.equal(lookups[4], '5', 'negative cache expiry cannot starve the fifth hotel');
+  assert.deepEqual(await areaLookup([1, 5], signal, assert.fail), new Map([[5, 'Ката']]));
   const kata: SearchProfile = { ...profile, intent: { summary: 'Ката', places: [
     { country: 'Таиланд', region: 'Пхукет', area: 'Ката' },
     { country: 'Таиланд', region: 'Пхукет', area: 'Карон' },
@@ -633,7 +637,10 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   assert.deepEqual(dates, [['521', '01.01.2027', '20.01.2027'], ['345', '02.01.2027', '20.01.2027'],
     ['521', '21.01.2027', '30.01.2027'], ['345', '21.01.2027', '30.01.2027']]);
   await turkey.stop();
+  await verifyResortCoverage(t, pair);
+});
 
+async function verifyResortCoverage(t: TestContext, pair: SearchProfile) {
   const uae: SearchProfile = { ...pair, id: 'emirates', hard: { ...pair.hard, destinationIds: ['FUJ', 'AE'],
     departureDates: { from: '2027-01-11', to: '2027-01-31' }, nights: { min: 8, max: 8 },
     totalBudget: { amount: '110000', currency: 'RUB' } },
@@ -641,6 +648,39 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
       places: ['Фуджейра', 'Шарджа'].map(region => ({ country: 'ОАЭ', region, area: null })) },
     showPotentialOffers: true, notifications: { timeZone: 'UTC', mode: { kind: 'instant' } } };
   const catalog = await testCatalog(uae);
+  assert.equal(catalog.location({ cityId: 521, countryId: 310, tourId: 312 })?.destinationId, 'Шарджа');
+  const regionSearch = (country: string, region: string): SearchProfile => ({ ...uae,
+    intent: { ...uae.intent!, places: [{ country, region, area: null }] } });
+  const dubai = regionSearch('ОАЭ', 'Дубай');
+  const alanya = regionSearch('Турция', 'Аланья');
+  const hainan = regionSearch('Китай', 'Хайнань');
+  const routes = new TezCatalog();
+  const directory = createTezSource({ enabled: true, fetch: async input => directoryResponse(input)! });
+  const refs = await directory.references();
+  refs.countries.push({ countryId: 330, name: 'Китай' });
+  const calls: number[] = [];
+  const source = { references: async () => refs, async byCountry({ countryId }: { countryId: number }) {
+    calls.push(countryId);
+    if (calls.length <= 4) throw new Error('unavailable');
+    const names = countryId === 310 ? ['Дубай (DXB)', 'Дубай - город', 'Дубай - Пальма', 'Дубай - Джумейра']
+      : countryId === 1104 ? ['Инжекум - Алания'] : ['Китай', 'Хайнань'];
+    return names.map((name, i) => ({ name, tourId: i + 1 }));
+  } };
+  const profiles = [regionSearch('Таиланд', 'Пхукет'), alanya, hainan, regionSearch('Маврикий', 'Порт-Луи'), dubai];
+  await routes.refresh(source, profiles, 0, () => {});
+  assert.equal(calls.length, 4);
+  await routes.refresh(source, profiles, 6 * 3_600_000, () => {});
+  assert.equal(calls[4], 310, 'untried route takes precedence even after references refresh');
+  const zones = routes.resolve(dubai).routes;
+  assert.deepEqual(zones.map(r => r.tourId), [2, 3, 4]);
+  const zone = routes.location(zones[1])!;
+  assert.equal(tezIntentFits(dubai, { 'stay.country': zone.country, 'stay.region': zone.region,
+    'stay.parentRegion': zone.parentRegion }), true);
+  assert.deepEqual(routes.resolve(alanya).routes, []);
+  assert.deepEqual(routes.resolve(alanya).suggestions, ['Инжекум - Алания']);
+  assert.deepEqual(routes.resolve(hainan).routes.map(r => r.tourId), [2]);
+  assert.equal(tezIntentFits(hainan, { 'stay.country': 'Китай', 'stay.region': 'Китай' }), false);
+  assert.equal(routes.resolve(regionSearch('Хайнань', 'Хайнань')).routes.length, 0);
   const elsewhere = { ...uae, hard: { ...uae.hard, originIds: ['KZN'], destinationIds: undefined },
     intent: { ...uae.intent!, places: [{ country: 'Маврикий', region: null, area: null }] } };
   assert.deepEqual(catalog.resolve(elsewhere).routes, [{ cityId: 900, countryId: 320 }]);
@@ -688,7 +728,16 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   assert.doesNotMatch(shown, /Дубай|Пхукет|Таиланд|110000\.01/u);
   await live.sources.runNow();
   assert.equal(emirates.alerts.length, 2);
-});
+  const before = plans.length;
+  assert.ok(live.owner.changeProfile({ kind: 'upsert', expectedRevision: 1, profile: { ...uae,
+    intent: { ...uae.intent!, must: ['не более 10 минут до моря'] } } }));
+  assert.equal((await live.sources.runNow()).outcomes['unsupported-requirement'], 1);
+  assert.equal(plans.length, before);
+  await emirates.openMenu();
+  await emirates.click('Мои поиски');
+  await emirates.click(/Фуджейра|emirates/u);
+  assert.match(await emirates.click('Результаты TEZ'), /не может проверить.*10 минут до моря/u);
+}
 
 test('stopping aborts an active scheduled TEZ request before admission and closes the host', async t => {
   const f = fixture(t);
@@ -1280,6 +1329,8 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   const f = fixture(t);
   const otherAdult = { ...childProfile.travelers[0], id: 'b' };
   const family = { ...childProfile, tezFamilyConsent: true, travelers: [...childProfile.travelers, otherAdult],
+    intent: { summary: 'Таиланд', must: [], prefer: [], keywords: ['Таиланд'],
+      places: [{ country: 'Таиланд', region: null, area: null }] },
     hard: { ...childProfile.hard, departureDates: { from: '2027-01-01', to: '2027-01-20' } },
     showPotentialOffers: true, notifications: { timeZone: 'UTC', mode: { kind: 'instant' as const } },
     rooms: [{ id: 'r', travelerIds: ['a', 'b', 'c'] }] };
@@ -1311,6 +1362,7 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   const requests: number[] = [];
   let unavailableFamily = false;
   let anonymous = false;
+  let dblRequests = 0;
   let anonymousIndex = 0;
   const host = f.open({ ...options, tez: { ...options.tez, attempts: 1, async fetch(input, init) {
     assert.equal(new Headers(init?.headers).get('Cache-Control'), 'no-cache, no-store');
@@ -1319,6 +1371,7 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
     assert.equal(url.origin, 'https://search.tez-tour.com');
     const birth = url.searchParams.get('birthday1');
     if (url.searchParams.get('accommodationId') === '2') {
+      dblRequests++;
       assert.equal(birth, null);
       if (anonymous) {
         const row = structuredClone(payload.data[0]);
@@ -1344,6 +1397,7 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   await host.start();
   const report = await host.sources.runNow();
   assert.deepEqual(requests, [scope.accommodationId, scope.accommodationId]);
+  assert.equal(dblRequests, 3, 'only profiles without verified family accommodation need anonymous DBL');
   for (const outcome of ['family-consent-required', 'multi-room-unsupported', 'family-birth-date-required']) {
     assert.equal(report.outcomes[outcome], 1, outcome);
   }
@@ -1372,6 +1426,12 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
     assert.equal(quote.checkIn, '2027-01-05');
     assert.deepEqual(quote.price, { amount: '123456.50', currency: 'RUB' });
   }
+  await f.openMenu();
+  await f.click('Мои поиски');
+  await f.click(/Таиланд|family/u);
+  const details = await f.click('Результаты TEZ');
+  assert.match(details, /На состав семьи · 1 номер · 123456.50 RUB/u);
+  assert.doesNotMatch(details, /Ориентир за 2 взрослых/u);
   unavailableFamily = true;
   anonymous = true;
   for (const id of ['multiple-rooms', 'no-date']) {
@@ -1385,9 +1445,10 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   } finally { hidden.close(); }
   f.setTime('2026-12-14T21:31:00Z');
   await host.sources.runNow();
-  assert.deepEqual(host.owner.tezFamilyQuotes().map(quote => quote.profile), [tezDiagnosticCode(secondFamily.id)]);
-  assert.ok(f.alerts.some(({ url }) => url.endsWith('id=600002')), 'hidden exact hotel cannot suppress visible fallback');
-  assert.ok(f.alerts.some(({ url, text }) => url.endsWith('id=600003') && text.includes('Не цена для всей группы.')),
+  assert.deepEqual(host.owner.tezFamilyQuotes(), [], 'neither unavailable nor hidden family quotes are visible');
+  assert.equal(dblRequests, 6, 'both unavailable and hidden family quotes need fallback');
+  assert.ok(f.alerts.some(({ url }) => url.endsWith('id=600003')), 'hidden exact hotel cannot suppress visible fallback');
+  assert.ok(f.alerts.some(({ url, text }) => url.endsWith('id=600001') && text.includes('Не цена для всей группы.')),
     'one adult and one child are not a DBL party');
   await host.stop();
   let changedAccommodationRequests = 0;

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import Database from 'better-sqlite3';
 import { resolvesEvidenceLocator, sourceRevisionKey } from '../domain';
+import { installTezAlerts, tezAlerts } from '../storage/tezAlerts';
 import { createTezRequestBudget, createTezSource,
   mapTezResult, TezQuerySchema,
   type TezQuery } from './index';
+import { tezQuote } from './tezQuote';
 
 const at = '2026-12-14T20:00:00Z';
 const query: TezQuery = {
@@ -108,6 +112,105 @@ test('TEZ differentiates tour scope, external flights and provisional hotel sign
   assert.ok(unavailable.result.issues.includes('hotel-reports-unavailable'));
   assert.equal(multiStay.result.candidates[0].terms.propertyId, undefined);
   assert.equal(multiStay.result.candidates[0].terms.quote?.period, 'unknown');
+  // Regression: one tour keeps one stable id across country- and resort-scoped searches — a Phuket
+  // stay historically mapped to HKT, the wide search maps the same stay to TH — and the new id
+  // keeps the earlier scope ids as tourKeys so old alerts, prices and hides stay compatible.
+  const phuket = row([[2, 0, 0]]);
+  const adultsOnly = { ...context, party: { adults: 2, children: 0 } };
+  phuket[5] = ['Пхукет', 'Пхукет', 14259, 694];
+  const scopes = [
+    mapTezResult(envelope([phuket]), { ...adultsOnly, bounds: query, location: { ...context.location, destinationId: 'TH' } }),
+    mapTezResult(envelope([phuket]), { ...adultsOnly, bounds: { ...query, tourId: 14259 },
+      location: { ...context.location, region: 'Пхукет', destinationId: 'HKT', tourId: 14259 } }),
+  ];
+  const [wideQuote, resortQuote] = scopes.map(mapped => {
+    assert.equal(mapped.entries.length, 1);
+    const [entry] = mapped.entries;
+    if (entry.result.status !== 'partial') throw new Error('Expected partial parse');
+    assert.equal(entry.message.structuredFacts?.['stay.region'], 'Пхукет');
+    assert.equal(entry.message.structuredFacts?.['route.cityId'], 521);
+    assert.equal(entry.message.structuredFacts?.['route.countryId'], 12695);
+    assert.equal(entry.message.structuredFacts?.['tour.regionId'], 14259);
+    const quote = tezQuote(entry.result.candidates[0], entry.message.structuredFacts ?? {}, at);
+    assert.ok(quote);
+    return quote;
+  });
+  const legacyKey = (destinationId: string, single = false) => createHash('sha256').update(JSON.stringify([
+    'tez:390092', 'tez:14592', 'tez:2424', '2027-01-05', 8, 'LED', destinationId, 694, true, true, false,
+    ...(single ? ['SGL'] : [])])).digest('hex');
+  const legacyForms = ['TH', 'HKT', 'Таиланд'];
+  assert.equal(wideQuote.tour, resortQuote.tour, 'one tour, one id under TH and HKT scopes');
+  assert.deepEqual([...new Set(wideQuote.tourKeys)].sort(),
+    [wideQuote.tour, ...legacyForms.map(scope => legacyKey(scope))].sort());
+  for (const key of resortQuote.tourKeys ?? []) assert.ok(wideQuote.tourKeys?.includes(key));
+  for (const scope of legacyForms) assert.notEqual(wideQuote.tour, legacyKey(scope), 'stable id is not a legacy scope id');
+  const [wideEntry] = scopes[0].entries;
+  if (wideEntry.result.status !== 'partial') throw new Error('Expected partial parse');
+  const facts = wideEntry.message.structuredFacts ?? {};
+  const wideCandidate = wideEntry.result.candidates[0];
+  const party = (adults: number, children: number) => {
+    const candidate = structuredClone(wideCandidate);
+    candidate.terms.quote!.quotedParty = { adults, children };
+    const quote = tezQuote(candidate, facts, at);
+    assert.ok(quote);
+    return quote;
+  };
+  const singleQuote = party(1, 0);
+  assert.notEqual(singleQuote.tour, wideQuote.tour, 'SGL stays a separate id from DBL');
+  assert.deepEqual([...new Set(singleQuote.tourKeys ?? [])].sort(),
+    [singleQuote.tour, ...legacyForms.map(scope => legacyKey(scope, true))].sort());
+  assert.ok(!singleQuote.tourKeys?.some(key => wideQuote.tourKeys?.includes(key)), 'SGL and DBL share no id');
+  // Verified party sizes keep their own stable ids: a 2+2 or 1+2 family price is neither 2+0 nor 1+0.
+  const dblQuote = wideQuote;
+  assert.ok(!dblQuote.tourKeys?.some(key => party(2, 2).tourKeys?.includes(key)));
+  assert.ok(!singleQuote.tourKeys?.some(key => party(1, 2).tourKeys?.includes(key)));
+  // SQLite regression: once a fresh alert is submitted or the tour hidden under the stable id, a
+  // stale cached quote persisted before it — only the legacy TH-form key, no tourKeys — is
+  // hydrated from stored quotes of the same party, so hides and price history still suppress the
+  // repeat in either direction; other compositions never hydrate the 2+0 cache entry.
+  const db = new Database(':memory:');
+  try {
+    installTezAlerts(db);
+    db.exec('CREATE TABLE rate_limits (scope TEXT PRIMARY KEY, deadline INTEGER NOT NULL)');
+    const store = tezAlerts(db);
+    const owner = '101';
+    const now = Date.parse(at);
+    const submitted = store.prepare(owner, 'scope', 'query', dblQuote, now, now);
+    assert.ok(submitted, 'the first 2+0 alert is capped by nothing');
+    assert.equal(store.submit(owner, submitted, now), true);
+    const familyQuote = party(2, 1);
+    const familyAlert = store.prepare(owner, 'family-scope', 'family-query', familyQuote, now, now);
+    assert.ok(familyAlert, 'a verified 2+1 price is not capped by the 2+0 alert of the same tour');
+    assert.equal(store.submit(owner, familyAlert, now), true);
+    const legacy = { ...dblQuote, tour: legacyKey('TH'), tourKeys: undefined, children: undefined };
+    const historic = store.prepare('other', 'scope', 'query', legacy, now, now)!;
+    assert.equal(store.submit('other', historic, now), true);
+    store.action('other', historic.token, 'tour');
+    assert.equal(store.ignores('other')(resortQuote), true, 'a previous TH hide covers fresh HKT');
+    assert.equal(store.ignores('other')(familyQuote), false);
+    assert.equal(store.prepare('other', 'scope', 'resort', resortQuote, now, now), undefined);
+    store.saveQuotes('legacy-scope', 'legacy-query', now, [legacy]);
+    const [cached] = store.readQuotes('legacy-scope', 'legacy-query', now)!;
+    assert.deepEqual(cached.tourKeys, dblQuote.tourKeys, 'the stale legacy quote re-attaches the stored aliases');
+    assert.ok(!cached.tourKeys!.includes(familyQuote.tour), 'a 2+1 alert never hydrates the 2+0 cache entry');
+    assert.equal(store.ignores(owner)(cached), false);
+    db.prepare('INSERT INTO tez_ignores VALUES (?,?,?,?)').run(owner, 'tour', dblQuote.tour, submitted.token);
+    assert.equal(store.ignores(owner)(cached), true, 'a stable-id hide suppresses the legacy cached quote');
+    db.prepare('DELETE FROM tez_ignores WHERE owner=? AND kind=? AND target=?').run(owner, 'tour', dblQuote.tour);
+    db.prepare('INSERT INTO tez_ignores VALUES (?,?,?,?)').run(owner, 'tour', familyQuote.tour, familyAlert.token);
+    assert.equal(store.ignores(owner)(cached), false, 'a hidden 2+1 cannot hide the 2+0 quote');
+    assert.equal(store.prepare(owner, 'legacy-scope', 'legacy-query', cached, now, now), undefined,
+      'the submitted 2+0 price caps the stale repeat');
+    const cheaper = { ...cached, price: { ...cached.price, amount: '100000.00' } };
+    const repeat = store.prepare(owner, 'legacy-scope', 'legacy-query', cheaper, now, now);
+    assert.ok(repeat, 'a real price drop still alerts');
+    assert.equal(store.prepare(owner, 'legacy-scope', 'legacy-query', cheaper, now, now)?.token, repeat.token);
+    assert.equal(store.prepare(owner, 'legacy-scope', 'legacy-query',
+      { ...cheaper, tour: dblQuote.tour, tourKeys: dblQuote.tourKeys }, now, now)?.token, repeat.token,
+      'pending idempotency spans the legacy and stable forms');
+  } finally {
+    db.close();
+  }
 });
 
 test('TEZ validates strict queries and uses fixed endpoints with a shared retry budget', async () => {

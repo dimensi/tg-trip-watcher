@@ -43,13 +43,36 @@ export function tezAlerts(db: Database.Database) {
         { quotes: string; observed: number } | undefined;
       if (!row) return undefined;
 
-      return row.observed > now - 86_400_000 && row.observed <= now ? JSON.parse(row.quotes) as TezQuote[] : [];
+      const quotes = row.observed > now - 86_400_000 && row.observed <= now ? JSON.parse(row.quotes) as TezQuote[] : [];
+      // During the first 24h an old snapshot can follow a stable alert from another search.
+      // Match keys only; prices and eligibility always come from the requested snapshot.
+      const stale = quotes.filter(quote => quote.tourKeys === undefined);
+      if (stale.length) {
+        const stored = db.prepare(`SELECT DISTINCT json_extract(stored,'$.tourKeys') AS keys FROM (
+            SELECT quote AS stored FROM tez_alerts WHERE json_extract(quote,'$.tourKeys') IS NOT NULL
+            UNION ALL SELECT json_each.value FROM tez_search_quotes, json_each(quotes)
+              WHERE observed > ? AND observed <= ? AND json_extract(json_each.value,'$.tourKeys') IS NOT NULL)
+          WHERE EXISTS (SELECT 1 FROM json_each(json_extract(stored,'$.tourKeys')) key
+            WHERE key.value IN (SELECT value FROM json_each(?)))`)
+          .all(now - 86_400_000, now, JSON.stringify(stale.map(quote => quote.tour))) as { keys: string }[];
+        const aliases = new Map<string, string[]>();
+        for (const { keys } of stored) {
+          const tourKeys = JSON.parse(keys) as string[];
+          for (const key of tourKeys) aliases.set(key, tourKeys);
+        }
+        for (const quote of stale) quote.tourKeys = aliases.get(quote.tour) ?? [quote.tour];
+      }
+      return quotes;
     },
     ignores(owner: string) {
       const rows = db.prepare('SELECT kind,target FROM tez_ignores WHERE owner=?').all(owner) as
         { kind: IgnoreScope; target: string }[];
       const ignored = new Set(rows.map(({ kind, target }) => `${kind}:${target}`));
-      return (quote: Pick<TezQuote, 'hotel' | 'tour'>) => ignored.has(`hotel:${quote.hotel}`) || ignored.has(`tour:${quote.tour}`);
+      // tourKeys carries the ids a tour had under earlier search scopes, so a hide recorded under
+      // any of them still hides the same tour under the stable id (and the other way around).
+      return (quote: Pick<TezQuote, 'hotel' | 'tour' | 'tourKeys'>) =>
+        ignored.has(`hotel:${quote.hotel}`)
+        || (quote.tourKeys ?? [quote.tour]).some(tour => ignored.has(`tour:${tour}`));
     },
     action(owner: string, token: string, scope?: IgnoreScope, undo = false): TezQuote | undefined {
       const alert = db.prepare("SELECT quote FROM tez_alerts WHERE owner=? AND token=? AND state='submitted'")
@@ -69,15 +92,20 @@ export function tezAlerts(db: Database.Database) {
     prepare(owner: string, scope: string, query: string, quote: TezQuote, available: number, now: number,
       minimumPercent = 0): AlertRow | undefined {
       const attempt = db.transaction(() => {
-        const prices = db.prepare("SELECT amount FROM tez_alerts WHERE owner=? AND tour=? AND currency=? AND state<>'pending'")
-          .pluck().all(owner, quote.tour, quote.price.currency) as string[];
+        // Price history and pending work are keyed per tour id; older ids of the same tour from
+        // earlier search scopes cap the price the same way the stable id does.
+        const tours = [...new Set(quote.tourKeys ?? [quote.tour])];
+        const prices = db.prepare(`SELECT amount FROM tez_alerts WHERE owner=? AND currency=? AND state<>'pending'
+          AND tour IN (${tours.map(() => '?').join(',')})`)
+          .pluck().all(owner, quote.price.currency, ...tours) as string[];
         if (prices.some(price => compareDecimal(quote.price.amount, price) >= 0 ||
           (minimumPercent > 0 && Number(quote.price.amount) > Number(price) * (1 - minimumPercent / 100)))) return;
         const pending = db.prepare("SELECT token,quote,available,attempts FROM tez_alerts WHERE owner=? AND scope=? AND query=? AND state='pending'")
           .get(owner, scope, query) as AlertRow | undefined;
         if (pending) {
           const previous = JSON.parse(pending.quote) as TezQuote;
-          if (previous.tour === quote.tour && previous.price.currency === quote.price.currency
+          if ((previous.tour === quote.tour || quote.tourKeys?.includes(previous.tour))
+            && previous.price.currency === quote.price.currency
             && compareDecimal(previous.price.amount, quote.price.amount) === 0) return pending;
           db.prepare('DELETE FROM tez_alerts WHERE owner=? AND token=?').run(owner, pending.token);
         }

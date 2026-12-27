@@ -7,7 +7,7 @@ const countries: Record<string, string> = {
   'TH': 'таиланд|таиланда|таиланде|тайланд|тайланда|thailand',
   'VN': 'вьетнам|вьетнама|вьетнаме|vietnam',
   'RU': 'россия|россии|россию|russia',
-  'CN': 'китай|китая|китае|china|хайнань|хайнане|хайнаня',
+  'CN': 'китай|китая|китае|china',
   'LK': 'шри-ланка|шри-ланки|шри-ланку|шри-ланке|sri lanka',
   'TZ': 'танзания|танзанию|танзании|tanzania',
   'MV': 'мальдивы|мальдив|maldives',
@@ -15,6 +15,8 @@ const countries: Record<string, string> = {
   'AM': 'армения|армении|армению|armenia',
 };
 
+// Useful for coarse routing and retrieval, not alternative names for the country itself.
+const countryRegions: Record<string, string> = { CN: 'хайнань|хайнане|хайнаня' };
 const cities: Record<string, string> = {
   MOW: 'москва|москвы|москву|москве|moscow|мск',
   LED: 'санкт-петербург|санкт-петербурга|петербург|петербурга|питер|питера|спб|st petersburg',
@@ -47,14 +49,17 @@ const airports: Record<string, string> = {
   LHR: 'LON', LGW: 'LON', CDG: 'PAR', ORY: 'PAR',
 };
 
+const routingNames = Object.fromEntries(Object.entries(countries)
+  .map(([id, names]) => [id, countryRegions[id] ? `${names}|${countryRegions[id]}` : names]));
 const aliases = new Map<string, string>();
-for (const [id, spellings] of Object.entries({ ...countries, ...cities })) {
+for (const [id, spellings] of Object.entries({ ...routingNames, ...cities })) {
   for (const alias of spellings.split('|')) aliases.set(alias, id);
 }
 
-export function normalizeStage1Geo(raw: string, context: 'place' | 'route' = 'place'): Geo | undefined {
+export function normalizeStage1Geo(raw: string, context: 'place' | 'route' | 'catalog' = 'place'): Geo | undefined {
   const place = raw.trim().toLowerCase().replaceAll('ё', 'е').replace(/\s+/g, ' ');
   const name = aliases.get(place);
+  if (context === 'catalog' && name && countryRegions[name]?.split('|').includes(place)) return undefined;
   if (name) return { id: name };
   const code = raw.trim();
   if (context === 'route' && /^[A-Z]{3}$/.test(code) && Object.hasOwn(airports, code)) {
@@ -80,7 +85,7 @@ export function stage1CityWithinCountry(city: string, country: string): boolean 
 
 export function stage1GeoAliases(ids: readonly string[], includeCountryCities = true): string[] {
   const selected = (id: string) => ids.includes(id) || (includeCountryCities && ids.includes(cityCountries[id]));
-  return [...Object.entries({ ...countries, ...cities }).flatMap(([id, names]) => selected(id) ? names.split('|') : []),
+  return [...Object.entries({ ...routingNames, ...cities }).flatMap(([id, names]) => selected(id) ? names.split('|') : []),
     ...Object.entries(airports).flatMap(([airport, city]) => selected(city) ? [airport] : [])];
 }
 export const stage1ForeignDestinations = Object.keys({ ...countries, ...cities })

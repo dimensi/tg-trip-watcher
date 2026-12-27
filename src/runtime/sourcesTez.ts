@@ -8,6 +8,7 @@ export const tezParserVersion = 'structured:' + TEZ_MAPPING_VERSION;
 const dayMs = 86_400_000;
 const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
 export const isTezIndicative = (query: TezQuery) => !query.familyParty;
+export const tezFallback = (query: TezQuery): TezQuery => ({ ...query, accommodationId: 2, familyParty: undefined });
 
 export function tezFamilyScope(ownerId: string, profileId: string, revision: number): string {
   return createHash('sha256').update(JSON.stringify(['tez-quote-scope-v1', ownerId, profileId, revision])).digest('hex');
@@ -30,6 +31,7 @@ export function tezQueries(profile: SearchProfile, today: string, filters: TezSe
       : family && travelers.some(({ role, age }) => role === 'child' && age.kind !== 'dob')
         ? 'family-birth-date-required' : undefined;
   if (hard.tripTypes && !hard.tripTypes.includes('package')) return { status: 'unsupported-trip' } as const;
+  if (profile.intent?.must.length) return { status: 'unsupported-requirement' } as const;
   const after = hard.departureDates?.from;
   const before = hard.departureDates?.to;
   const nightsMin = hard.nights?.min;
@@ -39,8 +41,8 @@ export function tezQueries(profile: SearchProfile, today: string, filters: TezSe
   }
   if (before < today) return { status: 'expired-profile' } as const;
   const start = after < today ? today : after;
-  const { routes, clipped, status } = catalog.resolve(profile);
-  if (!routes.length) return { status } as const;
+  const { routes, clipped, status, suggestions } = catalog.resolve(profile);
+  if (!routes.length) return { status, suggestions } as const;
   const budget = hard.totalBudget;
   if (budget && budget.currency !== currencyIds[filters.currency]) return { status: 'budget-currency' } as const;
   const priceMax = budget ? Math.min(filters.priceMax, Math.ceil(Number(budget.amount))) : filters.priceMax;
@@ -49,6 +51,7 @@ export function tezQueries(profile: SearchProfile, today: string, filters: TezSe
   const firstPage = Date.parse(after) + Math.floor((Date.parse(start) - Date.parse(after)) / (20 * dayMs)) * 20 * dayMs;
   const end = Date.parse(before);
   const queries: TezQuery[] = [];
+  let slots = 0;
   const placement = new Set<NonNullable<typeof partyStatus> | 'family-accommodation-unsupported'>();
   for (let time = firstPage; time <= end; time += 20 * dayMs) {
     for (const { cityId, countryId, tourId } of routes) {
@@ -63,11 +66,12 @@ export function tezQueries(profile: SearchProfile, today: string, filters: TezSe
           after: isoDay(Math.max(time, Date.parse(start))), before: isoDay(Math.min(end, time + 19 * dayMs)),
           nightsMin: lo, nightsMax: Math.min(nightsMax, lo + 8),
         });
-        if (!input.success || queries.length >= 256) return { status: 'unsupported-bounds' } as const;
+        // A family window may also need one anonymous fallback. Bound both together.
+        slots += exact && family ? 2 : 1;
+        if (!input.success || slots > 256) return { status: 'unsupported-bounds' } as const;
         queries.push(input.data);
-        if (exact && family) queries.push({ ...input.data, accommodationId: 2, familyParty: undefined });
       }
     }
   }
-  return { status: 'planned', queries, clipped, placement: [...placement] } as const;
+  return { status: 'planned', queries, clipped, suggestions, placement: [...placement] } as const;
 }

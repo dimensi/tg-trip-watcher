@@ -10,7 +10,6 @@ import type { OpenAiCosts } from '../reports/openAiCosts';
 import { BOT_COMMANDS, setupCommands } from '../bot/commands';
 import type { SourceSearchResults } from '../bot/ux/sourceSummary';
 import type { JsonConfig } from '../config';
-import { tezDiagnosticCode } from '../domain/profile';
 import { ownerPrivateGate, type BotOwnerAccess } from '../bot/access';
 import { resolveOperationsSocketPath } from '../ops/socketPath';
 import type { TravelPipeline, TravelPipelineDependencies } from '../services/travelPipeline';
@@ -422,18 +421,6 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
       tezIndicativeQuotes(profile: Pick<StoredProfile, 'profileId' | 'revision'>, queries: readonly string[]) {
         const { db, ownerId } = ownerStorage();
         return db.listTezIndicativeQuotes(tezFamilyScope(ownerId, profile.profileId, profile.revision), queries);
-      },
-      tezFamilyQuotes(queryScopes: (profile: import('../domain').SearchProfile) => readonly string[]) {
-        const { db, ownerId } = ownerStorage();
-        const scopes = new Map(db.listProfiles(ownerId).flatMap(({ profileId, revision, data }) =>
-          data.kind === 'native' && data.preferences?.enabled !== false && data.profile.tezFamilyConsent === true
-            ? [[tezFamilyScope(ownerId, profileId, revision), {
-              label: tezDiagnosticCode(profileId), queries: queryScopes(data.profile),
-            }] as const] : []));
-        const keys = [...scopes].flatMap(([scope, { queries }]) => queries.map(query => ({ scope, query })));
-        return db.listTezFamilyQuotes(keys).map(({ scope, ...quote }) => ({
-          profile: scopes.get(scope)!.label, ...quote,
-        }));
       },
       refreshRubBudgets(rates: Parameters<TravelStore['refreshRubBudgets']>[1]) {
         const { db, ownerId } = ownerStorage();

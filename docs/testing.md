@@ -18,6 +18,10 @@ Run `npm test` on the Node version in `.node-version`. The offline runner discov
 
 Replace rather than append. Start from the observed failure and use the closest real product boundary: grammY or Mini App HTTP, admission and real SQLite, or saved match and delivery. Retire a weaker scenario in the same category and explain why the replacement covers greater risk in the PR. Do not combine unrelated cases into a loop, rename a test out of discovery or skip it to free a slot. A category budget or critical coverage change is an explicit policy change, not part of adding a regression. Mock transport only to control a boundary such as timeout, denial, privacy, schema or retry; its response does not measure model quality.
 
+## TEZ public contract (opt-in)
+
+Run `node --import tsx scripts/check-tez-contract.cjs --live` separately from offline tests. The probe resolves two routes by name and checks public, anonymous DBL results on future dates (normally five GETs, at most six). It does not read saved searches or send Telegram messages. `NO_DATA` means no rows to validate, not proof of coverage. Exit codes: 0 for a valid envelope including `NO_DATA`, 1 for a contract mismatch, 2 for transport/usage errors. Without `--live` no requests are made. For recurring use, coordinate the request budget with other clients sharing the IP.
+
 ## Whole-post quality: local gold labels, actual OpenAI transport
 
 Collect only posts you are allowed to send to OpenAI. Keep the corpus and reports outside the repository; remove personal data, contacts, credentials and private identifiers. Hand-label from the original post **before** running the parser (prefer a second reviewer for ambiguous variants). Include a representative mix: single and multi-variant ads, bookable versus sold-out or editorial posts, per-person versus party quotes, ranges, rollover dates and sibling URLs. Do not copy any model response into the labels. Do not label unsupported or unstated fields as facts.

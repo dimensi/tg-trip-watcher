@@ -3,6 +3,7 @@ import { Composer, type Context, type InlineKeyboard } from 'grammy';
 import { safeUserFacingUrl, telegramNoPreview } from '../../security/telegram';
 import { botUxCallbackPrefix, buildBotUxCallbackData, buildBotUxKeyboard, parseBotUxCallbackData, type BotUxButton } from './callbacks';
 import { destinationsOf, type SearchAi, type SearchDraftChoice } from '../../runtime/searchAi';
+import { channelLocator } from '../../telegram/channelLocator';
 import { interpretSearch } from './natural';
 import { summarizeTez } from './sourceSummary';
 import type {
@@ -281,10 +282,11 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
       const overview = ports.profiles.overview?.(actor);
       const count = overview?.active ?? (await ports.profiles.list(actor,{limit:100})).items.filter(item => item.enabled).length;
       const status = travel.monitoringText?.() ?? (travel.monitoring() ? '✅ Мониторинг запущен.' : 'Мониторинг пока не запущен.');
-      const sources = travel.sourceCount?.();
+      const sourceCount = travel.sourceCount?.();
       return screen(ctx,actor,status + '\nАктивные поиски: ' + count
-        + (sources === undefined ? '' : '\nКаналы мониторинга: ' + sources),[
+        + (sourceCount === undefined ? '' : '\nКаналы мониторинга: ' + sourceCount),[
         [['Создать поиск', createSearch], ['Мои поиски', profiles]],
+        [['Каналы мониторинга', sources]],
         [['Лучшие предложения', (c,a) => offerList(c,a,'best')], ['Избранное', (c,a) => offerList(c,a,'favorites')]],
         [['Настройки', settings], ...(openReports ? [['Отчёты',openReports] as Button<C>] : [])],
       ],travel.webApp);
@@ -604,7 +606,8 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
         : result.status === 'conflict' ? 'Данные изменились. Откройте список и повторите действие.'
           : 'Действие отклонено.';
       await screen(c, a, status, mutation.kind === 'save-profile' || mutation.kind === 'delete-profile'
-        ? [[profilesButton], [menuButton]] : [[menuButton]]);
+        ? [[profilesButton], [menuButton]] : mutation.kind.endsWith('-source') || mutation.kind === 'set-source-enabled'
+          ? [[sourceButton, menuButton]] : [[menuButton]]);
     };
   }
 
@@ -787,15 +790,16 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const rows: Rows<C> = page.items.slice(0, pageLimit).map((source) => [[
       (source.enabled ? '● ' : '○ ') + source.locator, (c, a) => sourceDetails(c, a, source.id),
     ]]);
-    await screen(ctx, actor, page.items.length ? 'Источники наблюдения' : 'Источников пока нет.', [
+    await screen(ctx, actor, (page.items.length ? 'Каналы мониторинга · ● включён, ○ выключен' : 'Каналов пока нет.')
+      + '\nВыберите канал, чтобы включить, выключить или удалить его. AI-разбор доступен только для разрешённых публичных каналов.', [
       ...rows, ...navigation(page, request, (next) => (c, a) => sources(c, a, next)),
       [['Добавить источник', addSource], menuButton],
     ]);
   }
 
   async function addSource(ctx: C, actor: BotUxActor): Promise<void> {
-    await prompt(ctx, actor, 'Укажите @имя канала или ссылку http(s).', async (c, a, text) => {
-      const locator = /^@[a-zA-Z0-9_]{5,32}$/.test(text) ? text.toLowerCase() : boundedUrl(text, sourceLimit);
+    await prompt(ctx, actor, 'Укажите @имя канала или ссылку https://t.me/имя.', async (c, a, text) => {
+      const locator = text.length <= sourceLimit && channelLocator(text);
       if (!locator) return screen(c, a, 'Проверьте имя или ссылку источника.', [
         [['Попробовать ещё раз', addSource], sourceButton],
       ]);

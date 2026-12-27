@@ -10,6 +10,7 @@ import {
 } from '../domain';
 import { id, instant, link } from '../domain/common';
 import { safeUserFacingUrl } from '../security/telegram';
+import { channelLocator } from '../telegram/channelLocator';
 import type {
   ClaimJobOptions, DeliveryBatchOptions, DeliveryClaim, DeliveryMatchRef, DeliveryPriority, Evaluation, EvaluationWork, HistoryLease, JobClaim, JobFence, JobKind, JobPayloads,
   OwnerMutation, OwnerOfferCard, OwnerOfferDetails, OwnerOfferPage, OwnerOfferQuery, OfferSelection,
@@ -1105,7 +1106,8 @@ export class TravelStore {
   }
 
   /** A replay returns the original result, even after later changes or reopening the database. */
-  public applyOwnerMutation(ownerId: string, requestId: string, change: OwnerMutation): 'applied' | 'conflict' | 'rejected' {
+  public applyOwnerMutation(ownerId: string, requestId: string, change: OwnerMutation,
+    configuredChannels: readonly string[] = []): 'applied' | 'conflict' | 'rejected' {
     id.parse(ownerId);
     z.string().min(1).max(128).parse(requestId);
     const fingerprint = key(change);
@@ -1137,7 +1139,7 @@ export class TravelStore {
         // Private reference. The shared inbox is reserved for source ingestion.
         applied = Boolean(this.run('INSERT INTO owner_manual_imports VALUES (?,?,?,?,?)', ownerId, requestId, kind, value, now));
       } else {
-        applied = this.writeOwnerSource(ownerId, change);
+        applied = this.writeOwnerSource(ownerId, change, configuredChannels);
       }
       const status = applied ? 'applied' : 'conflict';
       this.run('INSERT INTO owner_requests VALUES (?,?,?,?)', ownerId, requestId, fingerprint, status);
@@ -1146,13 +1148,23 @@ export class TravelStore {
   }
 
   private writeOwnerSource(ownerId: string,
-    change: Extract<OwnerMutation, { kind: 'add-source' | 'set-source-enabled' | 'remove-source' }>): boolean {
+    change: Extract<OwnerMutation, { kind: 'add-source' | 'set-source-enabled' | 'remove-source' }>,
+    configured: readonly string[]): boolean {
     if (change.kind === 'add-source') {
       const input = z.string().trim().min(1).max(512).parse(change.locator);
-      const locator = /^@[a-zA-Z0-9_]{5,32}$/.test(input) ? input.toLowerCase() : safeUserFacingUrl(input);
+      const locator = channelLocator(input);
       if (!locator) return false;
+      if (this.ownerSourceSnapshot(ownerId, configured).sources.some(s => channelLocator(s.locator) === locator)) return false;
       return Boolean(this.run(`INSERT INTO owner_sources VALUES (?,?,?,1,0,1) ON CONFLICT(owner,id)
         DO UPDATE SET enabled=1,removed=0,revision=revision+1 WHERE removed=1`, ownerId, key('owner-source', locator), locator));
+    }
+    // Revision zero denotes a config-only channel. Its first override, including
+    // a deletion tombstone, persists atomically with the owner's request.
+    if (change.expectedRevision === 0) {
+      const initial = this.ownerSourceSnapshot(ownerId, configured).sources.find(s => s.id === change.sourceId && !s.revision);
+      return Boolean(initial && this.run(`INSERT OR IGNORE INTO owner_sources VALUES (?,?,?,?,?,1)`,
+        ownerId, initial.id, initial.locator, Number(change.kind === 'set-source-enabled' && change.enabled),
+        Number(change.kind === 'remove-source')));
     }
     return Boolean(this.run(`UPDATE owner_sources SET enabled=?,removed=?,revision=revision+1
       WHERE owner=? AND id=? AND revision=? AND removed=0`,
@@ -1166,11 +1178,20 @@ export class TravelStore {
     return row && { ...row, enabled: Boolean(row.enabled) };
   }
 
-  public ownerSourceSnapshot(ownerId: string): { generation: number; sources: StoredOwnerSource[] } {
+  public ownerSourceSnapshot(ownerId: string, configured: readonly string[] = []): { generation: number; sources: StoredOwnerSource[] } {
     const rows = this.all<Omit<StoredOwnerSource, 'enabled'> & { enabled: number; removed: number }>(
       'SELECT id,locator,enabled,revision,removed FROM owner_sources WHERE owner=? ORDER BY id', id.parse(ownerId));
-    return { generation: rows.reduce((sum, row) => sum + row.revision, 0),
-      sources: rows.flatMap(({ removed, enabled, ...source }) => removed ? [] : [{ ...source, enabled: Boolean(enabled) }]) };
+    const catalog = new Map<string, StoredOwnerSource>();
+    for (const alias of configured) {
+      const locator = channelLocator(alias);
+      if (locator) catalog.set(locator, { id: key('owner-source', locator), locator, enabled: true, revision: 0 });
+    }
+    for (const { removed, enabled, ...source } of rows) {
+      const locator = channelLocator(source.locator) ?? source.locator;
+      if (removed) catalog.delete(locator);
+      else catalog.set(locator, { ...source, locator, enabled: Boolean(enabled) });
+    }
+    return { generation: rows.reduce((sum, row) => sum + row.revision, 0), sources: [...catalog.values()] };
   }
 
   public listOwnerManualImports(ownerId: string, limit = 50) {

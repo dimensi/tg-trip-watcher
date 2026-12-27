@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { channelLocator } from '../telegram/channelLocator';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Composer, GrammyError, type Bot, type Context, type MiddlewareFn } from 'grammy';
@@ -45,14 +47,13 @@ async function withRequestDeadline<T>(ms: number, parent: BotSignal | undefined,
     parent?.removeEventListener('abort', abort);
   }
 }
-const channelAlias = /^(?:-100[1-9]\d*|(?:@|https:\/\/(?:t\.me|telegram\.me)\/)?[a-z][a-z0-9_]{3,31}\/?|https:\/\/(?:t\.me|telegram\.me)\/(?:\+|joinchat\/)[a-z0-9_-]+\/?)$/i;
 
 export interface TravelHostConfig {
   authorization: BotOwnerAccess;
   /** Persist the private chat using the configuration owner's current authorization. */
   bindPrivateChat(chatId: number): void;
   channels(): readonly string[];
-  commands?: { read(): JsonConfig; updateChannels(channels: string[]): void };
+  commands?: { read(): JsonConfig };
 }
 
 export interface TravelHostOptions<Client extends TelegramSourceClient>
@@ -116,15 +117,13 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
 
   function desiredChannels() {
     const channels = config.channels();
-    if (channels.some(alias => !channelAlias.test(alias) || alias !== alias.trim())) {
+    if (channels.some(alias => !channelLocator(alias) || alias !== alias.trim())) {
       throw new Error('Invalid Telegram channel configuration');
     }
     const current = privateOwner();
     if (current === null || !storage) return [];
-    const catalog = storage.ownerSourceSnapshot(String(current)).sources;
-    const telegramLocators = catalog.filter(({ enabled, locator }) => enabled && channelAlias.test(locator))
-      .map(({ locator }) => locator);
-    return [...channels, ...telegramLocators];
+    const catalog = storage.ownerSourceSnapshot(String(current), channels).sources;
+    return catalog.filter(({ enabled, locator }) => enabled && channelLocator(locator)).map(({ locator }) => locator);
   }
 
   function initializeOwner() {
@@ -185,6 +184,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
     },
     local: {
       ...manual, llm,
+      configuredChannels: () => config.channels(),
       async diagnostics(): Promise<string> {
         const result = await lifecycle.operations.readiness();
         const readiness = result.ready ? 'Система готова.' : 'Система ещё не готова.';
@@ -270,19 +270,23 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
     const settings = config.commands;
     function readCommandConfig() {
       ownerStorage();
-      return settings.read();
+      const current = settings.read();
+      return { ...current, telegram: { ...current.telegram, channels: desiredChannels() } };
     }
     setupCommands(commands, () => {
       const source = lifecycle.health().source;
       return { authorized: source.attached, watching: source.monitoring };
-    }, readCommandConfig, update => {
-      const previous = readCommandConfig();
-      const next = structuredClone(previous);
-      update(next);
-      if (JSON.stringify(previous.telegram.channels) !== JSON.stringify(next.telegram.channels)) {
-        if (next.telegram.channels.some(alias => !channelAlias.test(alias))) throw new Error('Invalid Telegram channel');
-        settings.updateChannels(next.telegram.channels);
-      }
+    }, readCommandConfig, async (locator, add) => {
+      const { db, ownerId } = ownerStorage();
+      const channels = config.channels();
+      const source = db.ownerSourceSnapshot(ownerId, channels).sources.find(s => s.locator === locator);
+      if (!add && !source) return false;
+      const status = db.applyOwnerMutation(ownerId, randomUUID(), !source ? { kind:'add-source', locator }
+        : add ? { kind:'set-source-enabled', sourceId:source.id, expectedRevision:source.revision, enabled:true }
+          : { kind:'remove-source', sourceId:source.id, expectedRevision:source.revision }, channels);
+      if (status !== 'applied') return false;
+      await reloadSources();
+      return true;
     });
   }
   // Fence the host commands when its storage detaches.

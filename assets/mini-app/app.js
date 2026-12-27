@@ -101,6 +101,36 @@ async function navigate(tab) {
   if (tab === 'offers') return listOffers();
   return showReport();
 }
+async function channels(notice = '', cursor) {
+  const id = ++generation;
+  const page = await read('channels' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
+  if (!page || id !== generation) return;
+  const save = async (change, text) => {
+    if (!confirm(text)) return;
+    const result = await api('action',{...change,requestId:crypto.randomUUID()});
+    if (id === generation) await channels(result.message || 'Список каналов сохранён.');
+  };
+  const input = el('input',{type:'text',placeholder:'@channel или https://t.me/channel',maxlength:512,autocapitalize:'none'});
+  content.replaceChildren(block('Каналы мониторинга',
+    notice ? display(notice) : null,
+    display('Общие для всех поисков. AI-разбор доступен только для разрешённых публичных каналов.'),
+    el('label',{},'Канал Telegram',input),
+    button('Добавить канал',() => {
+      const locator = input.value.trim();
+      if (!locator) return message('Укажите @имя или ссылку на канал.');
+      return save({kind:'add-source',locator},'Добавить канал ' + locator + '?');
+    },true),
+    !page.items.length ? display('Каналов пока нет.') : null,
+    ...page.items.map(source => {
+      const ref = {id:source.id,expectedRevision:source.revision};
+      const label = source.enabled ? 'Выключить' : 'Включить';
+      return block(source.locator,display(source.enabled ? 'Включён' : 'Выключен'),
+        row(button(label,()=>save({kind:'set-source-enabled',...ref,enabled:!source.enabled},label + ' мониторинг ' + source.locator + '?')),
+          button('Удалить',()=>save({kind:'remove-source',...ref},'Удалить канал ' + source.locator + ' из мониторинга?'))));
+    }),
+    page.nextCursor ? button('Следующие каналы',()=>channels('',page.nextCursor)) : null,
+    button('К поездкам',()=>navigate(current))));
+}
 async function showReport() {
   const id = ++generation;
   const query = new URLSearchParams(reportQuery);
@@ -132,6 +162,7 @@ const sourceStatus = (name,text,ready) => el('div',{class:'source-status'},el('s
 function listSearches(onHome = false) {
   const resume = pendingDraft();
   content.replaceChildren(el('h2',{},'Мои поездки'),button('Создать поиск',chooseSearch,true));
+  content.append(button('Каналы мониторинга · ' + home.sources,()=>channels()));
   if (resume) content.append(row(button('Продолжить черновик',async () => {
     if (resume.kind === 'description') return draftForm(resume.text, resume);
     if (resume.settings?.revision) {

@@ -9,6 +9,7 @@ import { compareOfferSummary, projectOfferCard, type OfferCardInput } from '../n
 import type { OfferSelection, OwnerOfferDetails, StoredOwnerSource, StoredProfile, TravelStore } from '../storage';
 
 export interface BotRuntimePorts extends Pick<BotUxPorts, 'previewManualImport' | 'previewAdmission' | 'diagnostics' | 'llm'> {
+  configuredChannels?(): readonly string[];
   importAdmission?(actor: Parameters<BotUxPorts['previewManualImport']>[0],
     input: Extract<BotUxMutation, { kind: 'manual-import' }>['input'], revisionKey: string):
     Promise<{ status: 'applied' | 'conflict' | 'rejected' }>;
@@ -156,11 +157,11 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
     },
     sources: {
       async list(actor, request) {
-        const { sources } = storage.ownerSourceSnapshot(ownerFor(actor));
+        const { sources } = storage.ownerSourceSnapshot(ownerFor(actor),local.configuredChannels?.());
         return pageById(sources.map((source) => ({ ...source, revision: String(source.revision) })), request, (source) => source.id);
       },
       async get(actor, id) {
-        const source = storage.getOwnerSource(ownerFor(actor), id);
+        const source = storage.ownerSourceSnapshot(ownerFor(actor),local.configuredChannels?.()).sources.find(s => s.id === id);
         return source ? { ...source, revision: String(source.revision) } : null;
       },
     },
@@ -203,10 +204,10 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
     async mutate(actor, mutation, requestId) {
       const owner = ownerFor(actor);
       const updateSources = async (change: Parameters<TravelStore['applyOwnerMutation']>[2]) => {
-        const status = storage.applyOwnerMutation(owner, requestId, change);
+        const status = storage.applyOwnerMutation(owner, requestId, change, local.configuredChannels?.());
         if (status === 'applied' && local.reloadSources) {
           try {
-            await local.reloadSources(actor, storage.ownerSourceSnapshot(ownerFor(actor)));
+            await local.reloadSources(actor, storage.ownerSourceSnapshot(ownerFor(actor),local.configuredChannels?.()));
           } catch {
             return { status, message: 'Изменение сохранено. Не удалось обновить наблюдение.' };
           }
@@ -240,7 +241,7 @@ export function createSQLiteBotPorts(storage: TravelStore, authorization: BotOwn
         case 'add-source': return updateSources(mutation);
         case 'set-source-enabled':
         case 'remove-source': {
-          const expectedRevision = revisionToken(mutation.expectedRevision);
+          const expectedRevision = mutation.expectedRevision === '0' ? 0 : revisionToken(mutation.expectedRevision);
           if (expectedRevision === undefined) return { status: 'conflict' };
           return mutation.kind === 'set-source-enabled'
             ? updateSources({ kind: mutation.kind, sourceId: mutation.id, enabled: mutation.enabled, expectedRevision })

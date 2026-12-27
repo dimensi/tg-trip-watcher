@@ -53,7 +53,8 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   });
   pipeline.start();
   const authorization = {ownerUserId:()=>owner,configuredChatId:()=>configured};
-  const local = {diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]})};
+  const local = {diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]}),
+    configuredChannels:()=>['@Fixture_Channel','https://t.me/fixture_channel','@another_channel','@third_channel']};
   const ports = createSQLiteBotPorts(storage,authorization,local,clock);
   const app = createMiniApp({url:origin,port:3000,menu:false},
     {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',sourceSearchResults:id=>[
@@ -93,6 +94,24 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.equal(Object.hasOwn(initial,'legacy'),false);
   assert.equal(initial.profiles.length,0);
   assert.equal(initial.sources,3);
+  const channels = async () => JSON.parse((await send('/api/channels',sign(owner))).body).items;
+  assert.equal((await send('/api/channels',sign(owner+1))).status,401);
+  assert.equal((await channels()).length,3);
+  const firstChannel = (await channels())[0];
+  const pauseChannel = {kind:'set-source-enabled',requestId:randomUUID(),enabled:false,id:firstChannel.id,expectedRevision:firstChannel.revision};
+  assert.equal((await send('/api/action',sign(owner),pauseChannel,'https://untrusted.invalid')).status,403);
+  assert.equal((await send('/api/action',sign(owner),pauseChannel)).status,200);
+  assert.equal((await send('/api/action',sign(owner),pauseChannel)).status,200);
+  assert.equal((await send('/api/action',sign(owner),{...pauseChannel,requestId:randomUUID()})).status,409);
+  assert.equal((await channels())[0].enabled,false);
+  const remove = {kind:'remove-source',requestId:randomUUID(),id:firstChannel.id,expectedRevision:(await channels())[0].revision};
+  assert.equal((await send('/api/action',sign(owner),remove)).status,200);
+  assert.equal((await channels()).length,2);
+  const add = (locator:string) => send('/api/action',sign(owner),{kind:'add-source',requestId:randomUUID(),locator});
+  assert.equal((await add('https://example.com/fixture_channel')).status,400);
+  assert.equal((await add('https://t.me/fixture_channel')).status,200);
+  assert.equal((await channels())[0].enabled,true);
+  assert.equal((await add('@FIXTURE_channel')).status,409);
   assert.deepEqual(initial.searchDefaults.profile.hard.originIds,['LED']);
   assert.equal(initial.searchDefaults.profile.notifications.mode.kind,'instant');
   assert.equal(initial.searchDefaults.profile.showPotentialOffers,true);

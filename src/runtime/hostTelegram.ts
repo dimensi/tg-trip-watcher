@@ -27,7 +27,6 @@ export function createTelegramTravelHost(
       },
       commands: {
         read: config.getJsonConfig,
-        updateChannels(channels) { config.updateJsonConfig(draft => { draft.telegram.channels = channels; }); },
       },
       channels: () => config.getJsonConfig().telegram.channels,
     },

@@ -180,6 +180,7 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   await instance.command('/travel');
   await instance.press('Настройки');
   await instance.press('Источники');
+  assert.ok(sends.at(-1)!.message.reply_markup?.inline_keyboard.flat().some(button => button.text === '● @fixture_channel'));
   await instance.press('Добавить источник');
   await instance.reply('@catalog_channel');
   await instance.press('Подтвердить');
@@ -223,7 +224,10 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
   assert.ok(sends.length > sendCount);
   await instance.command('/travel');
 
-  channels = [];
+  await instance.press('Каналы мониторинга');
+  await instance.press('● @fixture_channel');
+  await instance.press('Выключить');
+  await instance.press('Подтвердить');
   await instance.host.reloadSources();
   assert.equal(resolutions.at(-1), '@catalog_channel');
   assert.ok(instance.host.owner.changeProfile({
@@ -242,4 +246,12 @@ test('grammY owner binding, prepared parse, multiple profiles, verified receipt,
     .some(button => 'callback_data' in button && button.text.includes('избранное'))).length, 1);
 
   assert.equal(offers(profile.id).length, 2);
+  await instance.command('/travel');
+  assert.match(sends.at(-1)!.message.text, /Каналы мониторинга: 1/);
+  await instance.press('Каналы мониторинга');
+  await instance.press('○ @fixture_channel');
+  await instance.press('Включить');
+  await instance.press('Подтвердить');
+  await instance.command('/travel');
+  assert.match(sends.at(-1)!.message.text, /Каналы мониторинга: 2/);
 });

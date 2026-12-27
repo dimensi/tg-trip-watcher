@@ -9,6 +9,7 @@ import type { ReportView } from '../reports/render';
 import { searchSummary, type BotUxActor, type BotUxPorts, type OfferView } from '../bot/ux';
 import { dateWindow, editProfile, newProfile, searchPlaces } from '../bot/ux/profile';
 import { summarizeTez } from '../bot/ux/sourceSummary';
+import { channelLocator } from '../telegram/channelLocator';
 import type { MiniAppConfig } from './miniAppConfig';
 import { destinationsOf, type SearchAi, type SearchDraftChoice } from './searchAi';
 
@@ -37,7 +38,11 @@ export function verifyMiniAppData(raw: string, token: string, owner: number, now
   try { return telegramUser.parse(JSON.parse(fields.get('user') ?? '')).id === owner; } catch { return false; }
 }
 
+const sourceRef = { id:z.string().min(1).max(100), expectedRevision:z.string().regex(/^\d{1,16}$/), requestId:z.uuid() };
 const input = z.discriminatedUnion('kind', [
+  z.object({kind:z.literal('add-source'), locator:z.string().trim().min(1).max(512).refine(value => !!channelLocator(value)), requestId:z.uuid()}),
+  z.object({kind:z.literal('set-source-enabled'), ...sourceRef, enabled:z.boolean()}),
+  z.object({kind:z.literal('remove-source'), ...sourceRef}),
   z.object({ kind: z.literal('save-profile'), value: z.object({ name: z.string().trim().min(1).max(80),
     enabled: z.boolean(), instantExceptionalDeals: z.boolean(), profile: SearchProfileSchema }),
     expectedRevision: z.string().max(32).nullable(), requestId: z.uuid() }),
@@ -110,9 +115,13 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
       const profile = await ports.profiles.get(owner,z.string().min(1).max(100).parse(url.searchParams.get('id')));
       return json(res,200,profile ? {revision:profile.revision} : null);
     }
+    if (req.method === 'GET' && url.pathname === '/api/channels') {
+      const page = await ports.sources.list(owner,{limit:50,cursor:url.searchParams.get('cursor') ?? undefined});
+      return json(res,200,page);
+    }
     if (req.method === 'GET' && url.pathname === '/api/home') {
       const profiles = await ports.profiles.list(owner,{limit:100});
-      const sources = deps.sourceCount?.() ?? (await ports.sources.list(owner,{limit:100})).items.length;
+      const sources = deps.sourceCount?.() ?? (await ports.sources.list(owner,{limit:100})).items.filter(s => s.enabled).length;
       const overview = ports.profiles.overview?.(owner);
       const count = async (view: OfferView) => {
         let cursor: string | undefined;
@@ -162,7 +171,8 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
     const action = input.parse(await body(req));
     if (actor(req)?.ownerUserId !== owner.ownerUserId) return json(res,401,{});
     if (action.kind === 'compare') return json(res,200,{text:await ports.offers.compare(owner,action.ids)});
-    if (action.kind === 'save-profile' || action.kind === 'delete-profile' || action.kind === 'offer-disposition') {
+    if (action.kind === 'save-profile' || action.kind === 'delete-profile' || action.kind === 'offer-disposition'
+      || action.kind === 'add-source' || action.kind === 'set-source-enabled' || action.kind === 'remove-source') {
       const { requestId, ...mutation } = action;
       const result = await ports.mutate(owner,mutation,requestId);
       return json(res,result.status === 'applied' ? 200 : 409,result);

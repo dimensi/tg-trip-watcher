@@ -1,11 +1,15 @@
 import { escapeHtml } from '../security/telegram';
 import type { Composer, Context } from 'grammy';
 import type { JsonConfig } from '../config';
+import { channelLocator } from '../telegram/channelLocator';
 
 type RuntimeStatus = { authorized: boolean; watching: boolean };
 
 export const BOT_COMMANDS = [
   { command: 'travel', description: 'Поиски, источники и предложения' },
+  { command: 'channels', description: 'Каналы мониторинга' },
+  { command: 'addchannel', description: 'Добавить канал по @имени' },
+  { command: 'rmchannel', description: 'Удалить канал по @имени' },
   { command: 'reports', description: 'Отчёты о поездках' },
   { command: 'costs', description: 'Расходы OpenAI' },
   { command: 'status', description: 'Состояние бота' },
@@ -36,7 +40,7 @@ export const setupCommands = <C extends Context>(
   bot: Composer<C>,
   getStatus: () => RuntimeStatus,
   getJsonConfig: () => JsonConfig,
-  updateJsonConfig: (update: (draft: JsonConfig) => void) => void,
+  changeChannel: (locator: string, add: boolean) => Promise<boolean>,
 ): void => {
 
   bot.command('help', async (ctx) => {
@@ -59,7 +63,7 @@ export const setupCommands = <C extends Context>(
   });
 
   bot.command('addchannel', async (ctx) => {
-    const args = ctx.match ?? '';
+    const args = channelLocator(ctx.match ?? '');
     if (!args) {
       await reply(ctx, 'Использование: /addchannel @channel');
       return;
@@ -69,12 +73,15 @@ export const setupCommands = <C extends Context>(
       await reply(ctx, `${escapeHtml(String(args))} уже в списке`);
       return;
     }
-    updateJsonConfig((d) => { d.telegram.channels.push(args); });
+    if (!await changeChannel(args,true).catch(() => false)) {
+      await reply(ctx, 'Не удалось обновить мониторинг. Проверьте /channels.');
+      return;
+    }
     await reply(ctx, `Добавлен: ${escapeHtml(String(args))}`);
   });
 
   bot.command('rmchannel', async (ctx) => {
-    const args = ctx.match ?? '';
+    const args = channelLocator(ctx.match ?? '');
     if (!args) {
       await reply(ctx, 'Использование: /rmchannel @channel');
       return;
@@ -84,9 +91,10 @@ export const setupCommands = <C extends Context>(
       await reply(ctx, `${escapeHtml(String(args))} не найден`);
       return;
     }
-    updateJsonConfig((d) => {
-      d.telegram.channels = d.telegram.channels.filter((c) => c !== args);
-    });
+    if (!await changeChannel(args,false).catch(() => false)) {
+      await reply(ctx, 'Не удалось обновить мониторинг. Проверьте /channels.');
+      return;
+    }
     await reply(ctx, `Удалён: ${escapeHtml(String(args))}`);
   });
 };

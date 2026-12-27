@@ -25,7 +25,8 @@ async function main() {
     delivery:{async send(){throw new Error('Fixture cannot send notifications');}},
   });
   const authorization={ownerUserId:()=>owner,configuredChatId:()=>owner};
-  const ports=createSQLiteBotPorts(storage,authorization,{diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]})},clock);
+  const ports=createSQLiteBotPorts(storage,authorization,{diagnostics:async()=>'',previewManualImport:async()=>({fields:[],gaps:[]}),
+    configuredChannels:()=>['@fixture_trips','@fixture_tours','@fixture_flights']},clock);
   const profile = {id:'family',hard:{destinationIds:['HKT'],originIds:['LED'],totalBudget:{amount:'400000',currency:'RUB'}},
     preferred:{},travelers:['a','b','c','d','child'].map(id=>({id,role:id==='child'?'child':'adult',
       age:id==='child'?{kind:'dob',dateOfBirth:'2026-10-01'}:{kind:'unknown'}})),
@@ -45,7 +46,7 @@ async function main() {
   })));
   for (let i=0;i<10;i++) await pipeline.tick();
   const app=createMiniApp({url:origin,port:4173,menu:false},{ports,token,clock,bound:()=>true,monitoring:()=>true,
-    sourceCount:()=>2,costs:()=>'',sourceSearchResults:id=>[
+    costs:()=>'',sourceSearchResults:id=>[
       'TEZ TOUR', ...(id==='family' ? ['Расчёт на два номера недоступен.'] : []),
       'Покрытие: частичное. Запросы за 24 ч: 12/16; ошибок: 1.',
       ...Array.from({length:12},(_,i)=>`${i%2 ? 'Москва' : 'Санкт-Петербург'} → Пхукет · 2 взр. · 2027-03-${10+i}–2027-04-05 · 7–14 ноч. · ${i===11 ? 'ошибка' : 'ответ получен'}`),

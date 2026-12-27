@@ -9,6 +9,12 @@ does not represent the whole market.
 
 ## Optional whole-post parsing
 
+Use **Каналы мониторинга** in the bot or Mini App to manage subscriptions.
+The initial list comes from `telegram.channels`. Owner additions, disabled
+channels and removals are persisted in SQLite and take precedence over the
+configuration after restarts. `/channels`, `/addchannel` and `/rmchannel` use
+the same catalog. Adding a channel does not authorize sending it to OpenAI.
+
 Set `TRIP_OPENAI_WHOLE_POST=1`, provide a dedicated `OPENAI_API_KEY`, and set
 `TRIP_OPENAI_PUBLIC_CHANNELS` to a comma-separated list of public Telegram
 usernames without `@`. Each source needs a matching active channel lease.

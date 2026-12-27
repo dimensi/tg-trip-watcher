@@ -8,7 +8,7 @@ import { families, filters, initialReport, reportText, type ReportSelection } fr
 import type { ReportView } from '../reports/render';
 import { searchSummary, type BotUxActor, type BotUxPorts, type OfferView } from '../bot/ux';
 import { dateWindow, dialogueDraft, dialogueReview, editProfile, newProfile, searchPlaces, validateProfile } from '../bot/ux/profile';
-import { summarizeTez } from '../bot/ux/sourceSummary';
+import { noTezResults, type SourceSearchResults } from '../bot/ux/sourceSummary';
 import { channelLocator } from '../telegram/channelLocator';
 import type { MiniAppConfig } from './miniAppConfig';
 import { destinationsOf, type SearchAi, type SearchDraftChoice } from './searchAi';
@@ -69,7 +69,7 @@ async function body(req: IncomingMessage): Promise<unknown> {
 
 export function createMiniApp<P>(config: MiniAppConfig, deps: {
   ports: BotUxPorts<P>; token: string; bound(actor: BotUxActor): boolean; monitoring(): boolean;
-  sourceCount?(): number; sourceSearchResults?(profileId: string): string | undefined;
+  sourceCount?(): number; sourceSearchResults?: SourceSearchResults;
   costs(): string; report(actor: BotUxActor, selection: ReportSelection): string | ReportView;
   searchAi?: SearchAi; clock(): number;
 }) {
@@ -140,7 +140,7 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
         summary: searchSummary(saved.profile),
         dates: saved.profile.hard.departureDates && dateWindow(saved.profile.hard.departureDates),
         facts: ports.profiles.facts?.(owner,saved.profile.id),
-        sourceResults, tez: summarizeTez(sourceResults),
+        sourceResults: sourceResults?.details, tez: sourceResults?.summary ?? noTezResults,
         keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile),saved.profile.intent?.keywords) ?? [] };
       }),
       sources, best, favorites, ai: !!searchAi, places, searchDefaults: newProfile().value });

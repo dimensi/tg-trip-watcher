@@ -4,6 +4,7 @@ import { registerReports, type ReportsOptions } from '../bot/reports';
 import type { OpenAiCosts } from '../reports/openAiCosts';
 import { openReportSchedule, type ReportSchedule } from '../reports/schedule';
 import { registerBotUx, type BotUx } from '../bot/ux';
+import type { SourceSearchResults } from '../bot/ux/sourceSummary';
 import { installTelegramClaimTransport } from '../notifier/claimTransport';
 import type { TelegramSendMethod } from '../notifier/transport';
 import { openSQLiteTravelRuntime } from '../services/sqliteTravelRuntime';
@@ -30,7 +31,7 @@ export interface BotRuntimeAttachmentOptions {
   monitoring?: () => boolean;
   monitoringText?: () => string;
   sourceCount?: () => number;
-  sourceSearchResults?: (profileId: string) => string | undefined;
+  sourceSearchResults?: SourceSearchResults;
   reportRenderer?: ReportsOptions<Context>['renderer'];
   runInteractive?: (handle: (pass: () => Promise<void>) => Promise<void>, next: () => Promise<void>) => Promise<void>;
 }

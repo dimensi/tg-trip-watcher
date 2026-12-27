@@ -5,7 +5,7 @@ import { botUxCallbackPrefix, buildBotUxCallbackData, buildBotUxKeyboard, parseB
 import { destinationsOf, type SearchAi, type SearchDraftChoice } from '../../runtime/searchAi';
 import { channelLocator } from '../../telegram/channelLocator';
 import { interpretSearch } from './natural';
-import { summarizeTez } from './sourceSummary';
+import { noTezResults, type SourceSearchResults } from './sourceSummary';
 import type {
   BotUxActor, BotUxMutation, BotUxPorts, ManualImport, OfferAction, OfferActionCallbacks, OfferCard,
   OfferDisposition, OfferView, Page, PageRequest,
@@ -119,7 +119,7 @@ interface TravelHome {
   monitoring(): boolean;
   monitoringText?(): string;
   sourceCount?(): number;
-  sourceSearchResults?(profileId: string): string | undefined;
+  sourceSearchResults?: SourceSearchResults;
   costs(): string;
   searchAi?: SearchAi;
   webApp?: string;
@@ -621,7 +621,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     const title = page.items.length ? 'Мои поездки' : 'Поисков пока нет.';
     const cards = page.items.map(saved => {
       const facts = ports.profiles.facts?.(actor,saved.profile.id);
-      const tez = summarizeTez(travel?.sourceSearchResults?.(saved.profile.id));
+      const tez = travel?.sourceSearchResults?.(saved.profile.id)?.summary ?? noTezResults;
       return [saved.name + ' · ' + (saved.enabled ? 'включён' : 'выключен'), describeTrip(saved.profile),
         facts && `Найдено: ${facts.found} · Требуют уточнения: ${facts.indicative}`,
         facts && 'Минимум на состав: ' + (facts.familyMinima.join('; ') || 'пока нет'),
@@ -629,7 +629,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
         travel && 'Telegram · ' + (!saved.enabled ? 'поиск выключен' : travel.monitoring() ? 'мониторинг работает' : 'мониторинг недоступен'),
         travel && 'TEZ TOUR · ' + tez.status,
         tez.placement,
-        tez.minimum && `${tez.minimum.amount} ${tez.minimum.currency} · ориентир за двоих · ${tez.minimum.terms}`,
+        tez.minimum && `${tez.minimum.amount} ${tez.minimum.currency} · ориентир ${tez.minimum.party} · ${tez.minimum.terms}`,
       ].filter(Boolean).join('\n');
     });
     await screen(ctx, actor, [title, ...cards].join('\n\n'), [
@@ -658,7 +658,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
       })]],
       ...(travel?.searchAi ? [[['Ключевые слова',(c,a) => keywords(c,a,saved.profile.id)] as Button<C>]] : []),
       ...(sourceResults ? [[['Результаты TEZ', (c, a) => screen(c, a,
-        travel?.sourceSearchResults?.(id) ?? 'Результаты источников недоступны.',
+        travel?.sourceSearchResults?.(id)?.details ?? 'Результаты источников недоступны.',
         [[['К поиску', (cc, aa) => profileDetails(cc, aa, id)], menuButton]])] as Button<C>]] : []),
       [['Удалить поиск', (c, a) => confirmation(c, a, 'Удалить поиск «' + saved.name + '»?',
         { kind: 'delete-profile', id, expectedRevision: saved.revision },

@@ -46,13 +46,14 @@ async function main() {
   })));
   for (let i=0;i<10;i++) await pipeline.tick();
   const app=createMiniApp({url:origin,port:4173,menu:false},{ports,token,clock,bound:()=>true,monitoring:()=>true,
-    costs:()=>'',sourceSearchResults:id=>[
-      'TEZ TOUR', ...(id==='family' ? ['Расчёт на два номера недоступен.'] : []),
+    costs:()=>'',sourceSearchResults:id=>require('../dist/bot/ux/sourceSummary').tezResults([
+      ...(id==='family' ? ['Расчёт на два номера недоступен.'] : []),
       'Покрытие: частичное. Запросы за 24 ч: 12/16; ошибок: 1.',
       ...Array.from({length:12},(_,i)=>`${i%2 ? 'Москва' : 'Санкт-Петербург'} → Пхукет · 2 взр. · 2027-03-${10+i}–2027-04-05 · 7–14 ноч. · ${i===11 ? 'ошибка' : 'ответ получен'}`),
       'Ориентир за 2 взрослых, 1 номер. Заезд — не дата вылета. Аэропорты, пересадки, багаж, наличие и соответствие бюджету вашей группы не подтверждены.',
       ...Array.from({length:6},(_,i)=>`Отель ${i+1} · Пхукет\nЗаезд 2027-03-${10+i} · 7 ноч. · ${148000+i*10000} RUB · Не полная цена: регулярный рейс подбирается отдельно, его стоимость не подтверждена. · 2026-12-15 00:00 UTC\nhttps://example.invalid/quote/${i+1}`),
-    ].join('\n'),
+    ],'частичное',id==='family' ? 'Расчёт на два номера недоступен.' : undefined,
+      {checkIn:'2027-03-10',price:{amount:'148000',currency:'RUB'},external:true,adults:2}),
     report:(_actor,selection)=>projectReport(selection.family==='calendar' ? chartFixture() : storage,String(owner),selection,clock()),
     searchAi:{draft:async(_text,previous)=>{
       time += 6000;

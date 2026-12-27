@@ -12,9 +12,9 @@ export const TEZ_REFERENCE_URL = 'https://tourist.tez-tour.com/';
 export const TEZ_MAPPING_VERSION = 'tez-tour-v2';
 const publicId = z.number().int().positive();
 const route = { cityId: publicId, countryId: publicId };
-const currencyIds = { 5561: 'USD', 8390: 'RUB', 18864: 'EUR' } as const;
+export const currencyIds = { 5561: 'USD', 8390: 'RUB', 18864: 'EUR' } as const;
 const currencyLabels = { USD: ['USD', '$'], RUB: ['RUB', 'RUR', '₽', 'руб.', 'р'], EUR: ['EUR', '€'] };
-export const TEZ_PHUKET_REGION = 14369;
+const label = z.string().trim().min(1).max(100).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const currencyId = z.union([z.literal(5561), z.literal(8390), z.literal(18864)]);
 export const TezFamilyAccommodationSchema = z.strictObject({
   ...route, accommodationId: publicId.min(3),
@@ -22,7 +22,7 @@ export const TezFamilyAccommodationSchema = z.strictObject({
 });
 export type TezFamilyAccommodation = z.infer<typeof TezFamilyAccommodationSchema>;
 
-export const TezQuerySchema = z.strictObject({
+const queryFields = z.strictObject({
   ...route, currency: currencyId,
   accommodationId: publicId,
   familyParty: z.strictObject(TezFamilyAccommodationSchema.pick({ adults: true, children: true }).shape).optional(),
@@ -32,11 +32,16 @@ export const TezQuerySchema = z.strictObject({
   hotelClassId: publicId, rAndBId: publicId,
   hotelClassBetter: z.boolean().optional(), rAndBBetter: z.boolean().optional(),
   hotelId: publicId.optional(),
-  tourId: z.literal(TEZ_PHUKET_REGION).optional(),
-}).refine((q) => {
+  tourId: publicId.optional(),
+});
+export const TezSearchFiltersSchema = queryFields.pick({
+  currency: true, priceMin: true, priceMax: true, hotelClassId: true, rAndBId: true,
+  hotelClassBetter: true, rAndBBetter: true,
+}).refine(q => q.priceMin <= q.priceMax);
+export type TezSearchFilters = z.infer<typeof TezSearchFiltersSchema>;
+export const TezQuerySchema = queryFields.refine((q) => {
   const width = (Date.parse(q.before) - Date.parse(q.after)) / DAY_MS + 1;
   return (q.familyParty ? q.accommodationId >= 3 : q.accommodationId === 1 || q.accommodationId === 2)
-    && (!q.tourId || q.countryId === 12695)
     && width >= 1 && width <= 20 && q.nightsMin <= q.nightsMax
     && q.nightsMax - q.nightsMin <= 8 && q.priceMin <= q.priceMax;
 }, 'Invalid public search bounds');
@@ -45,9 +50,11 @@ export const tezQueryScope = (query: TezQuery) => digest(TezQuerySchema.parse(qu
 const routeSchema = z.strictObject(route);
 export type TezRoute = z.infer<typeof routeSchema>;
 type Party = { adults: number; children: number };
-// Published TEZ reference IDs mapped to the profile's city and country vocabulary.
-const originCodes = new Map([[345, 'MOW'], [521, 'LED']]);
-const destinationCodes = new Map([[1104, 'TR'], [5732, 'EG'], [5733, 'ES'], [12695, 'TH']]);
+// Derived exclusively from the provider snapshot. Not sent as query parameters.
+export type TezLocation = TezRoute & {
+  origin: string; originId: string; country: string; destinationId: string;
+  tourId?: number; region?: string;
+};
 const availabilityCodes = new Map([['Есть', 'available'], ['Нет', 'unavailable'], ['По запросу', 'on-request']]);
 
 export function createTezRequestBudget(elapsedNow: () => number = () => performance.now()): () => void {
@@ -92,6 +99,7 @@ const priceRow = z.object({
 });
 const LIMIT = 100;
 export type TezMappingContext = {
+  location?: TezLocation;
   cityId: number; countryId: number; currency: keyof typeof currencyIds;
   party: Party; observedAt: string;
   familyScope?: string;
@@ -149,15 +157,18 @@ function mapRow(input: unknown, context: TezMappingContext,
   const externalFlights = z.boolean().safeParse(input[14]?.externalFlights?.value);
   const inclusions = price.data.priceTypes;
   const region = publicId.safeParse(input[5]?.[2]);
-  if (bounds?.tourId && (!region.success || region.data !== bounds.tourId || input[5]?.[1] !== 'PHUKET')) {
+  const location = context.location;
+  const stayName = label.safeParse(input[5]?.[0]);
+  // Block 5 describes the stay first. The tariff and arrival region can name other places.
+  if (bounds?.tourId && (!region.success || region.data !== bounds.tourId || !stayName.success
+    || !location?.region || stayName.data !== location.region)) {
     return 'row-outside-resort';
   }
   const tourType = publicId.safeParse(input[5]?.[3]);
   const stayCount = publicId.safeParse(input[15]);
   const availability = typeof input[12] === 'string' ? availabilityCodes.get(input[12]) : undefined;
-  const originId = echo.departureCityId === undefined ? undefined : originCodes.get(echo.departureCityId);
-  const destinationId = echo.arrivalCountryId === undefined ? undefined : destinationCodes.get(echo.arrivalCountryId);
-  const resort = destinationId === 'TH' && region.success && region.data === TEZ_PHUKET_REGION && input[5]?.[1] === 'PHUKET';
+  const originId = echo.departureCityId === undefined ? undefined : location?.originId;
+  const destinationId = echo.arrivalCountryId === undefined ? undefined : location?.destinationId;
   if (context.indicativeScope && (!originId || !destinationId || !stayCount.success || stayCount.data !== 1
     || availability !== 'available' || !inclusions?.[0] || !inclusions[1] || !externalFlights.success)) {
     return 'row-indicative-scope-unverified';
@@ -170,9 +181,9 @@ function mapRow(input: unknown, context: TezMappingContext,
     'price.total': money.data.amount, 'price.currencyId': price.data.currencyId,
     'price.currency': currency, 'price.currencyLabel': price.data.currency,
   };
-  const countries: Record<string, string> = { TR: 'Турция', EG: 'Египет', ES: 'Испания', TH: 'Таиланд' };
-  if (destinationId && countries[destinationId]) facts['stay.country'] = countries[destinationId];
-  if (resort) facts['stay.region'] = 'Пхукет';
+  if (originId && location) facts['route.cityName'] = location.origin;
+  if (destinationId && location) facts['stay.country'] = location.country;
+  if (destinationId && region.success && stayName.success && stayCount.data === 1) facts['stay.region'] = stayName.data;
   const area = context.hotelAreas?.get(hotel.data);
   if (area) facts['stay.area'] = area;
   if (context.familyScope) {
@@ -185,7 +196,6 @@ function mapRow(input: unknown, context: TezMappingContext,
     facts['request.queryScope'] = context.queryScope;
     if (typeof hotelTitle === 'string' && hotelTitle.trim()) facts['hotel.name'] = hotelTitle.trim().slice(0, 200);
     for (const [field, label] of [
-      ['tour.regionName', destinationId === 'TH' && region.success ? input[5]?.[0] : undefined],
       ['meal.name', input[7]?.[1]], ['room.name', input[8]?.[1]],
     ]) {
       if (typeof label === 'string' && label.trim() && !/[\p{Cc}\p{Cf}]/u.test(label)) {
@@ -240,10 +250,10 @@ function mapRow(input: unknown, context: TezMappingContext,
     sources: [{ revision, links }],
     terms: {
       checkInDate: checkIn, nights: nights.data,
-      originId, destinationId: resort ? 'HKT' : destinationId,
+      originId, destinationId,
       ...(area && { stayArea: area }),
-      ...(area && facts['stay.country'] && { stayCountry: facts['stay.country'] }),
-      ...(area && facts['stay.region'] && { stayRegion: facts['stay.region'] }),
+      ...(facts['stay.country'] && { stayCountry: facts['stay.country'] }),
+      ...(facts['stay.region'] && { stayRegion: facts['stay.region'] }),
       ...(singleStay && { propertyId: `tez:${hotel.data}`, roomId: `tez:${room.data}`, mealPlanId: `tez:${meal.data}` }),
       ...(facts['hotel.stars'] && { hotelStars: Number(stars) }),
       ...(packageTerms && { tripType: 'package' }),
@@ -257,11 +267,11 @@ function mapRow(input: unknown, context: TezMappingContext,
     evidence: {
       checkInDate: observed('stay.checkIn'), nights: observed('stay.nights'),
       ...(originId && { originId: derived('verified-tez-city-id', 'route.cityId') }),
-      ...(destinationId && { destinationId: resort ? derived('verified-tez-phuket-region', 'route.countryId', 'tour.regionId')
+      ...(destinationId && { destinationId: bounds?.tourId ? derived('verified-tez-stay-region', 'route.countryId', 'tour.regionId')
         : derived('verified-tez-country-id', 'route.countryId') }),
       ...(area && { stayArea: observed('stay.area', 'hotel.id') }),
-      ...(area && facts['stay.country'] && { stayCountry: derived('verified-tez-country-id', 'route.countryId') }),
-      ...(area && facts['stay.region'] && { stayRegion: derived('verified-tez-phuket-region', 'route.countryId', 'tour.regionId') }),
+      ...(facts['stay.country'] && { stayCountry: derived('verified-tez-country-id', 'route.countryId') }),
+      ...(facts['stay.region'] && { stayRegion: observed('stay.region', 'tour.regionId') }),
       ...(singleStay && {
         propertyId: observed('hotel.id', 'stay.count'),
         roomId: observed('room.id', 'stay.count'), mealPlanId: observed('meal.id', 'stay.count'),
@@ -292,6 +302,9 @@ function mapRow(input: unknown, context: TezMappingContext,
 const familyScopeId = z.string().regex(/^[a-f0-9]{64}$/);
 
 export function mapTezResult(payload: unknown, context: TezMappingContext): TezMappedResult {
+  const location = context.location;
+  if (location && (location.cityId !== context.cityId || location.countryId !== context.countryId
+    || location.tourId !== context.bounds?.tourId)) throw new Error('TEZ catalog route mismatch');
   if (!publicId.safeParse(context.cityId).success || !publicId.safeParse(context.countryId).success
     || Boolean(context.childAgesAt) !== familyScopeId.safeParse(context.familyScope).success
     || (context.familyScope !== undefined && !context.childAgesAt)
@@ -324,17 +337,22 @@ export function mapTezResult(payload: unknown, context: TezMappingContext): TezM
 
 const referencesSchema = z.object({
   success: z.literal(true),
-  cities: z.array(z.object({ cityId: publicId })),
-  countries: z.array(z.object({ countryId: publicId })),
+  cities: z.array(z.object({ cityId: publicId, name: label })).min(1),
+  countries: z.array(z.object({ countryId: publicId, name: label, permitted: z.boolean().optional() })).min(1),
   currencies: z.array(z.object({ currencyId: publicId, code: z.string().max(12).optional() })),
   hotelClasses: z.array(z.object({ classId: publicId })),
   rAndBs: z.array(z.object({ rAndBId: publicId })),
+});
+const byCountrySchema = z.object({
+  success: z.literal(true),
+  tours: z.array(z.object({ name: label, tourId: z.array(publicId), fromCityId: z.array(publicId) })),
 });
 
 export function createTezSource(options: SourceHttpOptions & {
   enabled: true;
   admitRequest?: SourceRequestAdmission;
   familyAccommodations?: readonly TezFamilyAccommodation[];
+  location?: TezLocation;
 }) {
   if (options.enabled !== true) throw new Error('TEZ source requires opt-in');
   const { get, now } = sourceHttp(options);
@@ -346,7 +364,7 @@ export function createTezSource(options: SourceHttpOptions & {
       throw new Error('TEZ shared request admission denied');
     }
   };
-  const request = (endpoint: 'getResult' | 'references' | 'getFlightDeparture',
+  const request = (endpoint: 'getResult' | 'references' | 'byCountry' | 'getFlightDeparture',
     params: Record<string, string | number | boolean | undefined>) => {
     const url = new URL('/tariffsearch/' + endpoint, HOST);
     for (const [key, value] of Object.entries({ ...params, locale: 'ru', xml: false, formatResult: false })) {
@@ -359,10 +377,13 @@ export function createTezSource(options: SourceHttpOptions & {
       indicativeScope?: string, hotelArea?: (hotel: string) => Promise<string | undefined>): Promise<TezMappedResult> {
       const parsed = TezQuerySchema.safeParse(input);
       if (!parsed.success) throw new Error('Invalid public TEZ query');
-      if (indicativeScope && (family || parsed.data.accommodationId !== 2 || !familyScopeId.safeParse(indicativeScope).success)) {
+      if (indicativeScope && (family || parsed.data.familyParty || !familyScopeId.safeParse(indicativeScope).success)) {
         throw new Error('Invalid TEZ indicative composition');
       }
       const { familyParty, ...query } = parsed.data;
+      const location = options.location;
+      if ((query.tourId && !location?.region) || (location && (location.cityId !== query.cityId
+        || location.countryId !== query.countryId || location.tourId !== query.tourId))) throw new Error('Invalid TEZ route');
       const dotted = (value: string) => value.split('-').reverse().join('.');
       const birthdays = family && [...family.childBirthDates];
       const childAgesAt = birthdays && ((at: string) => birthdays.map(dateOfBirth => ageIntervalAt({ kind: 'dob', dateOfBirth }, at)));
@@ -380,7 +401,7 @@ export function createTezSource(options: SourceHttpOptions & {
         ...query, after: dotted(query.after), before: dotted(query.before), tourType: 1,
         ...Object.fromEntries((birthdays ?? []).map((birth, i) => ['birthday' + (i + 1), dotted(birth)])),
       });
-      const context: TezMappingContext = { ...query, bounds: query, observedAt: now().toISOString(), childAgesAt, familyScope: family?.scope,
+      const context: TezMappingContext = { ...query, location, bounds: query, observedAt: now().toISOString(), childAgesAt, familyScope: family?.scope,
         indicativeScope, queryScope: (family || indicativeScope) ? tezQueryScope(parsed.data) : undefined,
         party: { adults: family?.adults ?? query.accommodationId, children } };
       const mapped = mapTezResult(payload, context);
@@ -405,12 +426,21 @@ export function createTezSource(options: SourceHttpOptions & {
         return code === undefined || currencyLabels[currency].includes(code) ? [{ id: key, currency }] : [];
       });
       return {
+        cities: data.cities,
+        countries: data.countries.filter(country => country.permitted !== false),
         cityIds: data.cities.map(({ cityId }) => cityId),
         countryIds: data.countries.map(({ countryId }) => countryId),
         currencies,
         hotelClassIds: data.hotelClasses.map(({ classId }) => classId),
         mealPlanIds: data.rAndBs.map(({ rAndBId }) => rAndBId),
       };
+    },
+    async byCountry(input: TezRoute) {
+      const route = routeSchema.parse(input);
+      const result = byCountrySchema.safeParse(await request('byCountry', route));
+      if (!result.success) throw new Error('Invalid TEZ resort catalog');
+      return result.data.tours.filter(tour => tour.fromCityId.includes(route.cityId))
+        .flatMap(({ name, tourId }) => tourId.map(id => ({ name, tourId: id })));
     },
     async getFlightDeparture(input: TezRoute): Promise<string[]> {
       const validRoute = routeSchema.safeParse(input);

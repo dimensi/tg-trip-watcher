@@ -8,6 +8,7 @@ import type { SearchAi } from './searchAi';
 import type { MiniAppConfig } from './miniApp';
 import type { OpenAiCosts } from '../reports/openAiCosts';
 import { BOT_COMMANDS, setupCommands } from '../bot/commands';
+import type { SourceSearchResults } from '../bot/ux/sourceSummary';
 import type { JsonConfig } from '../config';
 import { tezDiagnosticCode } from '../domain/profile';
 import { ownerPrivateGate, type BotOwnerAccess } from '../bot/access';
@@ -67,7 +68,7 @@ export interface TravelHostOptions<Client extends TelegramSourceClient>
   itinerary: Pick<ItineraryEvidence, 'airport' | 'verify'>;
   manual: Pick<BotRuntimePorts, 'previewManualImport' | 'previewAdmission' | 'importAdmission'>;
   sourceDiagnostics?: () => string;
-  sourceSearchResults?: (profileId: string) => string | undefined;
+  sourceSearchResults?: SourceSearchResults;
   sourceCallbacks?: MiddlewareFn<Context>;
   llm?: BotRuntimePorts['llm'];
   clock?: () => number;

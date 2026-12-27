@@ -11,6 +11,7 @@ export interface TezQuote {
   stayRegion?: string;
   stayArea?: string;
   origin?: string;
+  adults?: number;
   stars?: number;
   meal?: string;
   room?: string;
@@ -58,13 +59,16 @@ export function tezQuote({ terms }: AttributedCandidate['candidate'], facts: Rec
   const url = propertyId && tezHotelUrl(propertyId);
   if (!propertyId || !url || !roomId || !mealPlanId || !checkInDate || nights === undefined || quote?.original.kind !== 'exact'
     || typeof external !== 'boolean') return;
+  const adults = quote.quotedParty?.adults;
+  // Keep historical DBL ignores and price-drop keys, but never compare SGL against DBL.
   const tour = createHash('sha256').update(JSON.stringify([propertyId, roomId, mealPlanId, checkInDate, nights,
-    originId, destinationId, facts['tour.typeId'], external, transferIncluded, facts['price.insurance']])).digest('hex');
+    originId, destinationId, facts['tour.typeId'], external, transferIncluded, facts['price.insurance'],
+    ...(adults === 1 ? ['SGL'] : [])])).digest('hex');
   const name = facts['hotel.name'];
-  const resort = destinationId === 'HKT' ? 'Пхукет'
+  const resort = typeof facts['stay.region'] === 'string' ? facts['stay.region']
     : typeof facts['tour.regionName'] === 'string' ? facts['tour.regionName'] : undefined;
   return { hotel: propertyId, tour, name: typeof name === 'string' ? name : `Отель TEZ №${propertyId.slice(4)}`,
-    resort, origin: originId === 'LED' ? 'Санкт-Петербург' : originId === 'MOW' ? 'Москва' : undefined,
+    resort, adults, origin: typeof facts['route.cityName'] === 'string' ? facts['route.cityName'] : originId,
     stayCountry: typeof facts['stay.country'] === 'string' ? facts['stay.country'] : undefined,
     stayRegion: typeof facts['stay.region'] === 'string' ? facts['stay.region'] : undefined,
     stayArea: typeof facts['stay.area'] === 'string' ? facts['stay.area'] : undefined,

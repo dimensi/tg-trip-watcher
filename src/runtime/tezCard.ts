@@ -111,7 +111,7 @@ const stack = (children: Parameters<typeof renderMobilePng>[0][], style: Style) 
 });
 
 export function renderTezCard(quote: TezQuote, image: Buffer | undefined) {
-  const route = [quote.origin, quote.resort ?? 'Таиланд'].filter(Boolean).join(' — ');
+  const route = [quote.origin, quote.resort ?? quote.stayCountry].filter(Boolean).join(' — ');
   return renderMobilePng(stack([
     ...(image ? [{ type: 'img', props: { src: `data:image/jpeg;base64,${image.toString('base64')}`,
       width: 328, height: 124, style: { borderRadius: 12 } } }] : []),
@@ -121,7 +121,7 @@ export function renderTezCard(quote: TezQuote, image: Buffer | undefined) {
     ], { gap: 3 }),
     stack([
       text(tezPrice(quote.price), { color: '#103432', fontSize: 38, fontWeight: 700, lineHeight: 1.05 }),
-      text('2 взрослых · 1 номер', { color: '#244b48', fontSize: 17 }),
+      text(quote.adults === 1 ? '1 взрослый · 1 номер' : '2 взрослых · 1 номер', { color: '#244b48', fontSize: 17 }),
     ], { borderRadius: 12, backgroundColor: '#d9f5ed', padding: '8px 12px', gap: 2 }),
     stack([
       text(`Заезд ${tezStay(quote)}`, { fontSize: 17, fontWeight: 700 }),

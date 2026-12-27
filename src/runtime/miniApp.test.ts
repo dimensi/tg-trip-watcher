@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { tezResults } from '../bot/ux/sourceSummary';
 import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
@@ -57,11 +58,11 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
     configuredChannels:()=>['@Fixture_Channel','https://t.me/fixture_channel','@another_channel','@third_channel']};
   const ports = createSQLiteBotPorts(storage,authorization,local,clock);
   const app = createMiniApp({url:origin,port:3000,menu:false},
-    {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',sourceSearchResults:id=>[
+    {ports,token,clock,bound:()=>bound,monitoring:()=>true,sourceCount:()=>3,costs:()=>'',sourceSearchResults:id=>tezResults([
       `TEZ TOUR · ${id}`,'Покрытие: частичное. Запросы за 24 ч: 12/16; ошибок: 1.',
       ...Array.from({length:12},()=> 'Санкт-Петербург → Пхукет · 2 взр. · 2027-03-10–2027-04-05 · 7–14 ноч. · ответ получен'),
       ...Array.from({length:6},()=> 'Отель · Пхукет\nЗаезд 2027-03-10 · 7 ноч. · 148000 RUB · Не полная цена: регулярный рейс подбирается отдельно, его стоимость не подтверждена. · 2026-12-15 00:00 UTC\nhttps://example.invalid/quote'),
-    ].join('\n'),
+    ],'частичное',undefined,{checkIn:'2027-03-10',price:{amount:'148000',currency:'RUB'},external:true,adults:2}),
       report:(actor,selection)=>projectReport(storage,String(actor.ownerUserId),selection,clock())});
   t.after(async()=>{await app.close();await pipeline.stop();storage.close();rmSync(dir,{force:true,recursive:true});});
   await new Promise<void>((resolve,reject) => app.server.once('error',reject).listen(socketPath,resolve));
@@ -127,7 +128,7 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.match(mixed.profiles[0].sourceResults,/TEZ TOUR · family/);
   assert.equal(mixed.profiles[0].sourceResults.match(/https:/g).length,6);
   assert.deepEqual(mixed.profiles[0].tez,{status:'Частичное покрытие',ready:false,
-    minimum:{date:'2027-03-10',amount:'148000',currency:'RUB',terms:'Рейс отдельно · не входит в цену'}});
+    minimum:{date:'2027-03-10',amount:'148000',currency:'RUB',party:'за двоих',terms:'Рейс отдельно · не входит в цену'}});
   bound=false;
   assert.equal((await send('/api/home',sign(owner))).status,401);
   bound=true;

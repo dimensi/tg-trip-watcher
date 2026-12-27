@@ -12,6 +12,7 @@ const query: TezQuery = {
   priceMin: 0, priceMax: 500_000, hotelClassId: 2569, rAndBId: 2424,
 };
 const context = { cityId: 521, countryId: 12695, currency: 8390 as const,
+  location: { cityId: 521, countryId: 12695, origin: 'Санкт-Петербург', originId: 'LED', country: 'Таиланд', destinationId: 'TH' },
   party: { adults: 2, children: 2 }, observedAt: at };
 
 function row(groups: number[][] = [[2, 0, 0], [2, 5, 12]], currency = 'RUR',
@@ -127,9 +128,12 @@ test('TEZ validates strict queries and uses fixed endpoints with a shared retry 
       urls.push(target);
       if (urls.length === 1) return new Response('private response body', { status: 429, headers: { 'retry-after': '1' } });
       if (target.pathname.endsWith('/references')) return Response.json({
-        success: true, cities: [{ cityId: 521, name: 'arbitrary text' }], countries: [{ countryId: 12695 }],
+        success: true, cities: [{ cityId: 521, name: 'Санкт-Петербург' }], countries: [{ countryId: 12695, name: 'Таиланд' }],
         currencies: [{ currencyId: 8390, code: 'RUR' }], hotelClasses: [{ classId: 2569 }], rAndBs: [{ rAndBId: 2424 }],
       });
+      if (target.pathname.endsWith('/byCountry')) return Response.json({ success: true, tours: [
+        { name: 'Шарджа', tourId: [123], fromCityId: [521, 345] }, { name: 'Аджман', tourId: [124], fromCityId: [345] },
+      ] });
       if (target.pathname.endsWith('/getFlightDeparture')) return Response.json({ success: true, data: [[2027, [5]]] });
       return Response.json(envelope([row([[2, 0, 0]])]));
     },
@@ -143,7 +147,9 @@ test('TEZ validates strict queries and uses fixed endpoints with a shared retry 
   assert.deepEqual(waits, [1000]);
   assert.deepEqual((await tease.references()).currencies, [{ id: 8390, currency: 'RUB' }]);
   assert.deepEqual(await tease.getFlightDeparture({ cityId: 521, countryId: 12695 }), ['2027-01-05']);
-  assert.equal(admits, 4);
+  assert.deepEqual(await tease.byCountry({ cityId: 521, countryId: 500 }), [{ name: 'Шарджа', tourId: 123 }]);
+  await assert.rejects(tease.search({ ...query, tourId: 123 }), /Invalid TEZ route/);
+  assert.equal(admits, 5);
   for (const url of urls) {
     assert.equal(url.origin, 'https://search.tez-tour.com');
     assert.equal(url.searchParams.has('birthdays'), false);

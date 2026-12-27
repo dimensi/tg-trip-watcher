@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { SourceRevisionSchema, sourceRevisionKey, type RawSourceMessage, type SourceRevision } from '../domain';
-import { TezFamilyAccommodationSchema, TezQuerySchema } from '../sources';
+import { TezFamilyAccommodationSchema, TezSearchFiltersSchema } from '../sources';
 import { channelPeerId, telegramSource } from '../telegram/sourceMessage';
 import type { TravelSourcesOptions } from './sources';
 import type { ApprovedTelegramPostLookup } from './sourcesManual';
@@ -25,9 +25,8 @@ export function readProductionSources(env: Settings): TravelSourcesOptions {
   const cbr = flag(env, 'TRIP_CBR') ? { maxAgeDays: number(env, 'TRIP_CBR_MAX_AGE_DAYS', 0) } : undefined;
   const intervalMs = number(env, 'TRIP_SOURCE_INTERVAL_MINUTES', 15) * 60_000;
   if (!flag(env, 'TRIP_TEZ')) return { cbr, intervalMs };
-  const parsed = TezQuerySchema.safeParse({
-    cityId: 345, countryId: 1104, accommodationId: 1, after: '2026-01-01', before: '2026-01-01',
-    nightsMin: 1, nightsMax: 1, currency: number(env, 'TRIP_TEZ_CURRENCY', 8390),
+  const parsed = TezSearchFiltersSchema.safeParse({
+    currency: number(env, 'TRIP_TEZ_CURRENCY', 8390),
     priceMin: number(env, 'TRIP_TEZ_PRICE_MIN', 0), priceMax: number(env, 'TRIP_TEZ_PRICE_MAX'),
     hotelClassId: number(env, 'TRIP_TEZ_HOTEL_CLASS_ID'), rAndBId: number(env, 'TRIP_TEZ_MEAL_ID'),
   });
@@ -44,9 +43,7 @@ export function readProductionSources(env: Settings): TravelSourcesOptions {
   } catch {
     throw new Error('Invalid TRIP_TEZ_FAMILY_ACCOMMODATIONS');
   }
-  const { currency, priceMin, priceMax, hotelClassId, rAndBId } = parsed.data;
-  return { cbr, intervalMs, tez: { enabled: true, filters: { currency, priceMin, priceMax, hotelClassId, rAndBId,
-    hotelClassBetter: true, rAndBBetter: true },
+  return { cbr, intervalMs, tez: { enabled: true, filters: { ...parsed.data, hotelClassBetter: true, rAndBBetter: true },
     ...(familyAccommodations.length && { familyAccommodations }),
     maxSearches: number(env, 'TRIP_TEZ_MAX_SEARCHES', 4) } };
 }

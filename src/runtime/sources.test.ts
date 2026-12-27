@@ -21,7 +21,7 @@ import { familyCandidateDigest, readProductionPricing } from './productionPricin
 import { readProductionSources } from './productionSources';
 import { parsed, raw } from '../services/travelTestFixtures';
 import { TravelStore } from '../storage';
-import { mapTezResult, tezQueryScope } from '../sources';
+import { createTezSource, mapTezResult, tezQueryScope } from '../sources';
 import type { TelegramSourceClient } from '../telegram/sourceAdapter';
 import { normalizeTelegramMessage } from '../telegram/sourceMessage';
 import { hasStoredBudgetMatch } from './matchingStoredBudget';
@@ -31,9 +31,31 @@ import { createTravelHostWithSources, type TravelSourcesOptions } from './source
 import { tezFamilyScope, tezParserVersion, tezQueries } from './sourcesTez';
 import { tezIntentFits } from './tezIntent';
 import { createTezHotelAreas } from './tezCard';
+import { TezCatalog } from './tezCatalog';
 
 const actor = { ownerUserId: 101, chatId: 101 };
 const filters = { currency: 8390, priceMin: 0, priceMax: 500_000, hotelClassId: 2569, rAndBId: 2424 } as const;
+function directoryResponse(input: Parameters<typeof fetch>[0]) {
+  const url = new URL(String(input));
+  if (url.pathname.endsWith('/references')) return Response.json({ success: true,
+    cities: [{ cityId: 521, name: 'Санкт-Петербург' }, { cityId: 345, name: 'Москва' }, { cityId: 900, name: 'Казань' }],
+    countries: [{ countryId: 12695, name: 'Таиланд' }, { countryId: 1104, name: 'Турция' },
+      { countryId: 310, name: 'ОАЭ' }, { countryId: 320, name: 'Маврикий' }],
+    currencies: [{ currencyId: 8390 }], hotelClasses: [{ classId: 2569 }], rAndBs: [{ rAndBId: 2424 }],
+  });
+  if (url.pathname.endsWith('/byCountry')) return Response.json({ success: true,
+    tours: url.searchParams.get('countryId') === '12695'
+      ? [{ name: 'Пхукет', tourId: [14369], fromCityId: [521] }]
+      : [{ name: 'Фуджейра', tourId: [311], fromCityId: [521] }, { name: 'Шарджа', tourId: [312], fromCityId: [521] }],
+  });
+  return undefined;
+}
+async function testCatalog(profile: SearchProfile) {
+  const catalog = new TezCatalog();
+  await catalog.refresh(createTezSource({ enabled: true, fetch: async input => directoryResponse(input)! }),
+    [profile], Date.now(), assert.fail);
+  return catalog;
+}
 const profile: SearchProfile = {
   id: 'adult', hard: { originIds: ['LED'], destinationIds: ['TH'], nights: { min: 7, max: 15 },
     departureDates: { from: '2027-01-01', to: '2027-01-30' } },
@@ -54,10 +76,15 @@ const payload = {
     [], 'Есть', [], { externalFlights: { value: false } }, 1], []],
 };
 
+// Separate offline hosts must not spend each other's rolling minute of provider requests.
+let elapsed = 0;
+const monotonicNow = performance.now.bind(performance);
 function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor'],
   parseFixture: ((message: RawSourceMessage) => ReturnType<typeof parsed> | Promise<ReturnType<typeof parsed>>)
     & { version?: string } = parsed,
   matching: Partial<MatchingDependencies> = {}) {
+  elapsed += 60_000;
+  t.mock.method(performance, 'now', () => monotonicNow() + elapsed);
   const directory = mkdtempSync(join(tmpdir(), 'sources-'));
   const path = join(directory, 'travel.db');
   const socketPath = join(directory, 'ops.sock');
@@ -95,6 +122,10 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
     return screen.text;
   }
   function open(sources?: TravelSourcesOptions, shutdownSession: () => Promise<void> = async () => {}, pricing = matching) {
+    const tez = sources?.tez;
+    if (tez?.enabled && tez.fetch) sources = { ...sources, tez: { ...tez, async fetch(input, init) {
+      return directoryResponse(input) ?? tez.fetch!(input, init);
+    } } };
     bot = new Bot('123:offline', { botInfo });
     bot.api.config.use(async (_previous, method, request) => {
       if (method === 'answerCallbackQuery') return { ok: true, result: true } as never;
@@ -209,7 +240,8 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const options = readProductionSources({ TRIP_TEZ: '1', TRIP_TEZ_CURRENCY: '8390', TRIP_TEZ_PRICE_MAX: '1500000',
     TRIP_TEZ_HOTEL_CLASS_ID: '2566', TRIP_TEZ_MEAL_ID: '15350', TRIP_TEZ_MAX_SEARCHES: '1' });
   assert.ok(options.tez?.enabled);
-  const plan = tezQueries(family, '2026-12-14', options.tez.filters);
+  const catalog = await testCatalog(family);
+  const plan = tezQueries(family, '2026-12-14', options.tez.filters, catalog);
   assert.equal(plan.status, 'planned');
   const [earlyQuery] = plan.queries;
   const resort = ['Пхукет', 'PHUKET', 14369, 7078312];
@@ -219,7 +251,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
     { currency: 'р', currencyId: 8390, total, priceTypes: [true, true, true, true] },
     [], 'Есть', [], { externalFlights: { value: true } }, 1];
   const seeded = mapTezResult({ ...payload, data: [tezRow('02.03.2027', '170452')] }, {
-    ...earlyQuery, bounds: earlyQuery, party: { adults: 2, children: 0 },
+    ...earlyQuery, location: catalog.location(earlyQuery), bounds: earlyQuery, party: { adults: 2, children: 0 },
     indicativeScope: tezFamilyScope('101', family.id, 1), queryScope: tezQueryScope(earlyQuery),
     observedAt: new Date(f.clock() - 60_000).toISOString(),
   }).entries[0];
@@ -422,7 +454,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
         rooms: travelers.length === 5 ? family.rooms : [{ id: 'r', travelerIds: travelers.map(p => p.id) }],
         hard: { ...family.hard, destinationIds: [destination], nights: { min: 7, max: 18 },
           departureDates: { from: '2027-02-20', to: '2027-04-30' } },
-      }, '2026-12-14', options.tez.filters);
+      }, '2026-12-14', options.tez.filters, catalog);
       assert.equal(plan.status, 'planned');
       assert.deepEqual(plan.queries.map(({ after, before, nightsMin, nightsMax }) => [after, before, nightsMin, nightsMax]),
         [['2027-02-20', '2027-03-11'], ['2027-03-12', '2027-03-31'], ['2027-04-01', '2027-04-20'], ['2027-04-21', '2027-04-30']]
@@ -505,6 +537,10 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   f.setTime('2026-12-15T21:45:00Z');
   await enabled.sources.runNow();
   assert.equal(f.scalar('SELECT count(*) FROM inbox'), 1);
+  await f.openMenu();
+  await f.click('Мои поиски');
+  await f.click(/adult|Таиланд/u);
+  assert.match(await f.click('Результаты TEZ'), /Ориентир за 1 взрослого[\s\S]*123456.50 RUB/u);
   await enabled.stop();
 
   const restarted = f.open({ tez });
@@ -553,11 +589,11 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   await rotation.start();
   for (let cycle = 0; cycle < 4; cycle++) {
     const report = await rotation.sources.runNow();
-    assert.equal(report.outcomes['search-not-dispatched'], 2);
+    assert.equal(report.outcomes['references-failed'], 1);
     assert.equal(report.coverage, 'none');
   }
   assert.equal(fetches, 0);
-  assert.match(await results(), /Запросы за 24 ч: 0\/8/u);
+  assert.match(await results(), /справочник TEZ пока недоступен/u);
   block = false;
   await rotation.sources.runNow();
   assert.match(await results(), /Покрытие: ошибка.*2\/8/u);
@@ -592,7 +628,66 @@ test('TEZ opt-in persists structured rows, fences other source/version pairs and
   await turkey.sources.runNow();
   rollover.setTime('2027-01-02T00:01:00Z');
   assert.equal((await turkey.sources.runNow()).outcomes['search-page-replanned'], 1);
-  assert.deepEqual(dates, [['521', '01.01.2027', '20.01.2027'], ['345', '02.01.2027', '21.01.2027']]);
+  await turkey.sources.runNow();
+  await turkey.sources.runNow();
+  assert.deepEqual(dates, [['521', '01.01.2027', '20.01.2027'], ['345', '02.01.2027', '20.01.2027'],
+    ['521', '21.01.2027', '30.01.2027'], ['345', '21.01.2027', '30.01.2027']]);
+  await turkey.stop();
+
+  const uae: SearchProfile = { ...pair, id: 'emirates', hard: { ...pair.hard, destinationIds: ['FUJ', 'AE'],
+    departureDates: { from: '2027-01-11', to: '2027-01-31' }, nights: { min: 8, max: 8 },
+    totalBudget: { amount: '110000', currency: 'RUB' } },
+    intent: { summary: 'Фуджейра или Шарджа', must: [], prefer: [], keywords: ['ОАЭ'],
+      places: ['Фуджейра', 'Шарджа'].map(region => ({ country: 'ОАЭ', region, area: null })) },
+    showPotentialOffers: true, notifications: { timeZone: 'UTC', mode: { kind: 'instant' } } };
+  const catalog = await testCatalog(uae);
+  const elsewhere = { ...uae, hard: { ...uae.hard, originIds: ['KZN'], destinationIds: undefined },
+    intent: { ...uae.intent!, places: [{ country: 'Маврикий', region: null, area: null }] } };
+  assert.deepEqual(catalog.resolve(elsewhere).routes, [{ cityId: 900, countryId: 320 }]);
+  assert.equal(catalog.resolve({ ...uae, intent: { ...uae.intent!,
+    places: [{ country: 'ОАЭ', region: 'Неизвестный', area: null }] } }).routes.length, 0);
+  const emirates = fixture(t);
+  const setupUae = emirates.open();
+  await setupUae.start();
+  setupUae.owner.changeProfile({ kind: 'upsert', expectedRevision: null, profile: uae });
+  await setupUae.stop();
+  const plans: string[] = [];
+  const live = emirates.open({ tez: { enabled: true, filters, attempts: 1, async fetch(input) {
+    const url = new URL(String(input));
+    if (url.pathname === '/hotel.html') return new Response(null, { status: 404 });
+    const p = url.searchParams;
+    assert.equal(p.get('countryId'), '310');
+    assert.equal(p.get('priceMax'), '110000');
+    const tour = Number(p.get('tourId'));
+    const name = tour === 311 ? 'Фуджейра' : 'Шарджа';
+    plans.push(`${tour}:${p.get('before')}`);
+    function offer(region: string, id: number, total: string) {
+      const row: unknown[] = structuredClone(payload.data[0]);
+      row[0] = p.get('after')!;
+      row[5] = [region, 'UAE', id, 911, 'Дубай'];
+      row[9] = [[2, 0, 0]];
+      row[10] = { ...row[10] as object, total };
+      return row;
+    }
+    return Response.json({ ...payload, arrivalCountryId: 310, data: [
+      offer('Дубай', tour, '50000'), offer(name, 888, '60000'), offer(name, tour, '110000.01'),
+      ...(tour === 312 ? [offer(name, tour, '109999')] : []),
+    ] });
+  } } });
+  await live.start();
+  const cycle = await live.sources.runNow();
+  assert.deepEqual(plans, ['311:30.01.2027', '312:30.01.2027', '311:31.01.2027', '312:31.01.2027']);
+  assert.equal(cycle.outcomes['row-outside-resort'], 4);
+  assert.equal(emirates.alerts.length, 2);
+  assert.ok(emirates.alerts.every(alert => alert.text.includes('109 999 ₽')));
+  await emirates.openMenu();
+  await emirates.click('Мои поиски');
+  await emirates.click(/Фуджейра|emirates/u);
+  const shown = await emirates.click('Результаты TEZ');
+  assert.match(shown, /4\/4[\s\S]*Hotel · Шарджа/u);
+  assert.doesNotMatch(shown, /Дубай|Пхукет|Таиланд|110000\.01/u);
+  await live.sources.runNow();
+  assert.equal(emirates.alerts.length, 2);
 });
 
 test('stopping aborts an active scheduled TEZ request before admission and closes the host', async t => {
@@ -1323,7 +1418,7 @@ test('Astra TEZ consent, DOB and single-room fences keep persisted composition e
   for (const id of [family.id, secondFamily.id]) {
     const saved = reopened.owner.listProfiles().find(row => row.profileId === id);
     assert.ok(saved?.data.kind === 'native');
-    const plan = tezQueries(saved.data.profile, '2026-12-14', options.tez.filters, [scope]);
+    const plan = tezQueries(saved.data.profile, '2026-12-14', options.tez.filters, await testCatalog(saved.data.profile), [scope]);
     assert.equal(plan.status, 'planned');
     assert.deepEqual(plan.placement, ['family-consent-required']);
     assert.ok(plan.queries.every(query => query.accommodationId === 2 && !query.familyParty));

@@ -20,12 +20,12 @@ export const tezPriceCaveat = (external: boolean) => external
 export const tezTwoRoomsUnavailable = 'Расчёт на два номера недоступен.';
 
 export function tezAlertCopy(quote: TezQuote, rooms: number, { adults, children }: { adults: number; children: number }) {
-  const route = [quote.origin, quote.resort ?? 'Таиланд'].filter(Boolean).join(' → ');
+  const route = [quote.origin, quote.resort ?? quote.stayCountry].filter(Boolean).join(' → ');
   const accommodation = `${quote.room ?? 'Тип номера не указан'} · ${tezMeal(quote)}`;
-  const price = `<b>${escapeHtml(tezPrice(quote.price))}</b> за 2 взрослых · 1 номер`;
+  const price = `<b>${escapeHtml(tezPrice(quote.price))}</b> за ${quote.adults === 1 ? '1 взрослого' : '2 взрослых'} · 1 номер`;
   const stay = `Заезд ${tezStay(quote)}`;
   const note = [tezFlightNote(quote.external),
-    rooms === 2 ? 'Цена на два номера неизвестна.' : rooms > 2 || adults !== 2 || children !== 0
+    rooms === 2 ? 'Цена на два номера неизвестна.' : rooms > 2 || adults !== (quote.adults ?? 2) || children !== 0
       ? 'Не цена для всей группы.' : undefined].filter(Boolean).join('\n');
 
   return {

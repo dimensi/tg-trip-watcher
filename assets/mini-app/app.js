@@ -200,7 +200,7 @@ function listSearches(onHome = false) {
       sourceStatus('TEZ TOUR',tez.status,tez.ready),
       tez.placement ? el('p',{class:'muted'},tez.placement) : null,
       tez.minimum ? el('div',{class:'tez-minimum'},el('strong',{},price(tez.minimum.amount,tez.minimum.currency)),
-        display('Ориентир за двоих · заезд '+dayWords(tez.minimum.date)+'\n'+tez.minimum.terms)) : null,
+        display('Ориентир '+tez.minimum.party+' · заезд '+dayWords(tez.minimum.date)+'\n'+tez.minimum.terms)) : null,
       row(saved.enabled ? button('Предложения',() => { offerProfile=profile.id; offerView='best'; compareIds.clear(); return navigate('offers'); }) : null,
         button('Изменить',() => editSearch(saved)),
         home.ai ? button('Уточнить словами',() => draftForm('',{profileId:profile.id})) : null),

@@ -38,7 +38,7 @@ function installFakeTransports() {
     if (method === 'getMe') return reply(botInfo);
     if (method === 'setMyCommands') {
       assert.deepEqual(payload.commands.map(command => command.command),
-        ['travel', 'channels', 'addchannel', 'rmchannel', 'reports', 'costs', 'status', 'help', 'start']);
+        ['travel', 'reports', 'costs', 'status', 'help', 'start']);
       send({ type: 'command-menu' });
       return reply(true);
     }

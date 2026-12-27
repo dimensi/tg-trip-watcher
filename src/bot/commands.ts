@@ -7,9 +7,6 @@ type RuntimeStatus = { authorized: boolean; watching: boolean };
 
 export const BOT_COMMANDS = [
   { command: 'travel', description: 'Поиски, источники и предложения' },
-  { command: 'channels', description: 'Каналы мониторинга' },
-  { command: 'addchannel', description: 'Добавить канал по @имени' },
-  { command: 'rmchannel', description: 'Удалить канал по @имени' },
   { command: 'reports', description: 'Отчёты о поездках' },
   { command: 'costs', description: 'Расходы OpenAI' },
   { command: 'status', description: 'Состояние бота' },

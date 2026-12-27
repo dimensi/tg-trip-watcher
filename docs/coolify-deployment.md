@@ -1,19 +1,17 @@
 # Coolify deployment runbook
 
-The home server is private. GitHub Actions publishes the image and a release
-marker; a user systemd timer on the Docker host handles delivery to Coolify.
-The host runs an installed script, never code downloaded from a workflow artifact.
-
-This differs from the [shared SSH tunnel workflow](https://github.com/dimensi/home-portal/blob/main/docs/deployment.md#github-actions-secrets)
+GitHub Actions publishes the tested image to GHCR, then deploys its full SHA
+through the [shared SSH tunnel workflow](https://github.com/dimensi/home-portal/blob/main/docs/deployment.md#github-actions-secrets)
 used by [max-telegram-forwarder](https://github.com/dimensi/max-telegram-forwarder/blob/main/.github/workflows/deploy.yml).
-Do not enable both deployers for this bot: a second rollout could interrupt polling.
+Coolify stays private. No server-side release poller is needed.
 
 ## Safety gate
 
-`Deploy` queues a release only if the repository variable `COOLIFY_DEPLOY_ENABLED`
-is exactly `true` and the ref is `main`. With the gate off, checks and image
-publication still run. A green Actions run means publication succeeded, not
-that production is ready. Disable the timer as well to stop an already queued release.
+`Deploy` starts its `production` job only if the repository variable
+`COOLIFY_DEPLOY_ENABLED` is exactly `true` and the ref is `main`. With the gate
+off, checks and image publication still run. Deployments are serialized and
+the job rejects a superseded SHA before opening the tunnel. Disable Coolify's
+own source-push and preview deployments to avoid a second rollout.
 
 Do not enable the variable merely to test the workflow. Application startup begins Telegram Bot API polling and resumes saved monitoring when the owner binding, saved session and selected channels are available. Recovered eligible work can produce notifications.
 
@@ -43,50 +41,37 @@ Use a consistent container name or another single-instance strategy. Do not use 
 
 ## GitHub Actions configuration
 
-GitHub needs no LAN access, personal token, SSH key or Coolify secret for this workflow.
-It uses `GITHUB_TOKEN` to publish the tested SHA and `latest`. The server checks
-the public GitHub API every three minutes for the newest successful `Deploy`
-run on the current head of `main` (push or manual dispatch only). The marker
-`coolify-<attempt>-<digest>` expires in seven days. It must belong to that run
-and attempt. Only the full SHA tag is deployed, never `latest`.
+Create a `production` Environment restricted to the `main` branch, without
+manual approval. Store these secrets only in that Environment:
 
-Keep the Coolify token on the host, scoped to **this application only**, with
-`read`, `write`, `deploy` and expiry **Never**. Use `~/.config/tg-trip-watcher/coolify.token`
-(0600); systemd passes it via `LoadCredential`. No scheduled renewal is needed.
-If rotation is necessary, replace the file, verify the next deployment, then
-revoke the previous token. No credentials go into the repository.
-This setup requires a public repository and an existing
-running bot with a consistent container name (application UUID), volume `<uuid>-data`,
-and the local Coolify API at `127.0.0.1:8000`.
+- `COOLIFY_SSH_HOST`, `COOLIFY_SSH_PORT`, `COOLIFY_SSH_USER`: external SSH endpoint and account.
+- `COOLIFY_SSH_KEY`: dedicated key restricted to forwarding to `127.0.0.1:8000`, with shell commands disabled.
+- `COOLIFY_SSH_KNOWN_HOSTS`: pinned server public key for the external endpoint, verified over a trusted connection.
+- `COOLIFY_APP_UUID`: this Docker Image application.
+- `COOLIFY_TOKEN`: **this application only**, `read`, `write`, `deploy`, expiry **Never**.
 
-## Activation on a new server
+The build uses `GITHUB_TOKEN` for GHCR; configure registry pull access in Coolify
+and keep bot credentials there. The shared `scripts/coolify-tunnel.py` forwards
+runner loopback port 18000 to the private API, checks host identity and requires
+an unauthenticated 401. The cleanup step runs even on deployment failure.
 
-First configure GHCR access and start one verified image manually as described
-in [deployment.md](deployment.md). Use a Docker-capable account with user
-lingering enabled, Python 3.11+ and systemd with user credential support.
-Save `COOLIFY_APP_UUID=<uuid>` in `~/.config/tg-trip-watcher/deploy.env` alongside
-the dedicated token. Install from a reviewed checkout, repeating the install
-when the host script or units change:
+## Activation and verification
 
-```sh
-install -Dm600 scripts/deploy_home.py ~/.local/lib/tg-trip-watcher/deploy_home.py
-install -Dm600 -t ~/.config/systemd/user scripts/tg-trip-deploy.service scripts/tg-trip-deploy.timer
-systemctl --user daemon-reload
-systemctl --user enable --now tg-trip-deploy.timer
-```
+Configure the [first start](deployment.md#first-start-and-replacement) with a
+consistent container name and retained volume. Set `COOLIFY_DEPLOY_ENABLED=true`
+at repository scope and push to `main` or dispatch `Deploy` there. Check the
+**deploy** job, not just publication. It updates the SHA tag (never `latest`),
+waits for the requested deployment to finish and verifies the configured image
+and `running:healthy`. On an ambiguous failure inspect Coolify before retrying.
 
-Set `COOLIFY_DEPLOY_ENABLED=true` and push to `main` or dispatch `Deploy` there.
-Check `journalctl --user -u tg-trip-deploy.service` and
-`~/.local/state/tg-trip-watcher/deploy.json`. `ready` requires the matching
-image digest, revision label, Docker health and bot `/ready`. `requested`
-means deployment was requested but readiness has not been confirmed. The host
-will not redeploy the same attempt, even after an ambiguous POST or a manual
-rollback. Investigate in Coolify and dispatch a new run after recovery.
+For a cutover or rollback, also verify on the host that only one container uses
+the data volume, its image revision and digest match the release summary, and
+`/ready` on the private operations socket returns 200. With the Mini App enabled,
+Docker health alone checks liveness and the web UI, not Telegram readiness.
 
 The Unix socket's `source` status describes Telegram attachment, the applied channel set, transport connectivity and reconciliation of the current checkpoints within the configured lookback. Optional TEZ/CBR outcomes appear separately under `/travel` → **Диагностика** after the last cycle. Missing FX leaves affected matches waiting for evidence.
 
-To pause, disable `COOLIFY_DEPLOY_ENABLED` and run
-`systemctl --user disable --now tg-trip-deploy.timer` on the server.
+To pause, set `COOLIFY_DEPLOY_ENABLED=false` and check for queued or active runs.
 This does not interrupt an in-flight deployment. For rollback, after it settles,
 select the previous full SHA in Coolify and redeploy with the same volume.
 Verify database compatibility before rolling back across migrations.

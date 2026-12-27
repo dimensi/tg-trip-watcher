@@ -47,7 +47,7 @@ Restore stages the bundle into a new directory and checks SQLite integrity again
 
 ## Image publication and deployment
 
-On `main`, the release workflow runs the offline tests and Docker smoke before tagging and pushing the tested image as both the commit SHA and `latest`. A manual run from another ref skips publication. Coolify receives a deployment only after publication and only when `COOLIFY_DEPLOY_ENABLED` is exactly lowercase `true`. An unset value, `false`, case variants and surrounding whitespace all leave the Coolify API step skipped. Leave the switch disabled until the runtime health integration passes. Keep the image command and healthcheck defaults in Coolify and provision the private bind mount before activation.
+On `main`, the release workflow runs the offline tests and Docker smoke before tagging and pushing the tested image as both the commit SHA and `latest`. The [manual release branch](deployment.md#publish-from-the-release-branch) can publish a SHA but cannot deploy. The [production job](coolify-deployment.md#github-actions-configuration) opens an SSH tunnel to Coolify only after successful publication on `main` and only when `COOLIFY_DEPLOY_ENABLED` is exactly lowercase `true`. An unset value, `false`, case variants and surrounding whitespace all leave deployment skipped. Keep the image command and healthcheck defaults in Coolify and provision the private mount before activation.
 
 Both image stages use the same pinned, multi-platform Node base digest. The npm lock pins npm tarballs. The Debian build packages, GitHub Actions version tags and any native prebuild fetched by dependency installation can still vary. The release promotes the exact image tested by its smoke fixture.
 

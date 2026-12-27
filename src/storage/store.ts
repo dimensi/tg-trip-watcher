@@ -11,6 +11,7 @@ import {
 import { id, instant, link } from '../domain/common';
 import { safeUserFacingUrl } from '../security/telegram';
 import { channelLocator } from '../telegram/channelLocator';
+import { distinctPostRevisions, telegramSource } from '../telegram/revisionIdentity';
 import type {
   ClaimJobOptions, DeliveryBatchOptions, DeliveryClaim, DeliveryMatchRef, DeliveryPriority, Evaluation, EvaluationWork, HistoryLease, JobClaim, JobFence, JobKind, JobPayloads,
   OwnerMutation, OwnerOfferCard, OwnerOfferDetails, OwnerOfferPage, OwnerOfferQuery, OfferSelection,
@@ -217,7 +218,40 @@ export class TravelStore {
           key('parse', payload), 'parse', stableJson(payload), state, reason,
           Math.max(now, ready), now, now);
       }
+      // Revisit legacy ties under the same ordering policy used by intake and
+      // projection. Never reset genuine same-second edits or source cursors.
+      for (const { post } of this.all<{ post: string }>(`SELECT post FROM post_heads
+        WHERE conflict='conflicting-revisions' AND json_extract(post,'$[0]')=?`, telegramSource)) {
+        const order = orderSourceRevisions(this.postRevisions(post));
+        if (order.status !== 'ordered' || !order.revisions.length) continue;
+        const head = sourceRevisionKey(order.revisions.at(-1)!);
+        this.run('UPDATE post_heads SET revision=?,conflict=NULL WHERE post=?', head, post);
+        this.restorePost(post, head, parser, now);
+      }
     });
+  }
+
+  private postRevisions(post: string) {
+    const rows = this.all<{ message: string }>('SELECT message FROM inbox WHERE post=? ORDER BY key', post);
+    return distinctPostRevisions(rows.map(({ message }) => decode<RawSourceMessage>(message)));
+  }
+
+  private restorePost(post: string, revisionKey: string, parser: string, now: number): void {
+    this.run(`UPDATE projection_results SET status='superseded' WHERE status='reconcile'
+      AND reason='conflicting-revisions' AND revision IN (SELECT key FROM inbox WHERE post=?)`, post);
+    const cached = [parser, keywordLocalVersion(parser)].find(version => this.getParseResult(revisionKey, version));
+    if (!cached) {
+      this.enqueue('parse', { revisionKey, parserVersion: parser }, now);
+      return;
+    }
+    // Replay only the derived projection, not a paid parse. The original
+    // messages, observations, committed parses and delivery receipts stay put.
+    const job = key('publish', { revisionKey, parserVersion: cached });
+    if (this.run(`UPDATE jobs SET state='pending',charged=0,run_after=?,reason=NULL
+      WHERE id=? AND state='done'`, now, job)) {
+      this.run('DELETE FROM projections WHERE revision=? AND parser=?', revisionKey, cached);
+      this.run('DELETE FROM projection_results WHERE revision=? AND parser=?', revisionKey, cached);
+    }
   }
 
   private activeTextParser(): string | undefined {
@@ -278,10 +312,12 @@ export class TravelStore {
     const inserted = this.run('INSERT OR IGNORE INTO inbox VALUES (?,?,?,?)', revision, post, json, now);
     this.run('INSERT OR IGNORE INTO raw_observations VALUES (?,?,?)', revision, timestamp(message.observedAt), json);
     if (inserted) {
-      const known = this.all<{ message: string }>('SELECT message FROM inbox WHERE post=?', post)
-        .map(({ message }) => decode<RawSourceMessage>(message).revision);
-      const order = orderSourceRevisions(known);
+      const order = orderSourceRevisions(this.postRevisions(post));
       const head = order.status === 'ordered' ? sourceRevisionKey(order.revisions[order.revisions.length - 1]) : null;
+      if (head && this.getRevisionHead(message.revision.post)?.conflict === 'conflicting-revisions') {
+        const parser = this.activeTextParser();
+        if (parser) this.restorePost(post, head, parser, now);
+      }
       this.run(`INSERT INTO post_heads VALUES (?,?,?) ON CONFLICT(post) DO UPDATE
         SET revision=excluded.revision,conflict=excluded.conflict`, post, head,
         order.status === 'requires-reconciliation' ? order.reason : null);
@@ -602,8 +638,7 @@ export class TravelStore {
       const others = result.candidates.flatMap(({ sources }) => sources.map(({ revision }) => postKey(revision.post)));
       const posts = [...new Set([post, ...others])].sort();
       const current = posts.map((post) => this.get('SELECT * FROM post_heads WHERE post=?', post));
-      const revisions = this.all<{ message: string }>('SELECT message FROM inbox WHERE post=? ORDER BY key', post)
-        .map(({ message }) => decode<RawSourceMessage>(message).revision);
+      const revisions = this.postRevisions(post);
       const raw = [...new Set([revisionKey, ...result.candidates.flatMap(({ sources }) =>
         sources.map(({ revision }) => sourceRevisionKey(revision)))])].sort().flatMap((revision) => this.listRawObservations(revision));
       return { result, raw, revisions, fence: key(current, raw) };

@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import { Api } from 'telegram';
 import { isUtf16Span, RawSourceMessageSchema, type RawSourceMessage } from '../domain/ingestion';
 import { entityFreeInlineLinks } from '../domain/inlineLinks';
 
-export const telegramSource = 'telegram.mtproto';
+import { phoneEntity, telegramPayload, telegramSource } from './revisionIdentity';
+export { telegramSource } from './revisionIdentity';
 
 export function channelPeerId(id: { toString(): string }): string {
   const decimal = id.toString();
@@ -54,7 +54,10 @@ export function normalizeTelegramMessage(message: Api.Message, observedAt: strin
   const sourceText = typeof body === 'string' ? body : '';
   const field: 'text' | 'caption' = media && !(media instanceof Api.MessageMediaEmpty || media instanceof Api.MessageMediaWebPage)
     ? 'caption' : 'text';
-  const canonicalEntities = (message.entities ?? []).flatMap((entity) => {
+  const wireEntities = (message.entities ?? []).flatMap((entity) => {
+    // Telegram may auto-detect the same price as a phone in only one transport.
+    // The digits themselves remain part of the text and revision identity.
+    if (entity.className === phoneEntity) return [];
     const span = { start: entity.offset, end: entity.offset + entity.length };
     if (!isUtf16Span(sourceText, span)) return [];
     const url = entity instanceof Api.MessageEntityTextUrl ? httpUrl(entity.url)
@@ -63,16 +66,11 @@ export function normalizeTelegramMessage(message: Api.Message, observedAt: strin
       : entity instanceof Api.MessageEntityMentionName ? entity.userId.toString()
         : entity instanceof Api.MessageEntityPre ? entity.language : undefined;
     return [{ field, kind: entity.className, span, url, detail }];
-  }).sort((a, b) => {
-    const left = JSON.stringify(a);
-    const right = JSON.stringify(b);
-    return left < right ? -1 : Number(left > right);
   });
   const structuredFacts = mediaFacts(media);
   const albumId = groupedId ? `${telegramSource}:${peerId}:${groupedId}` : undefined;
   const content = { [field]: body, structuredFacts, albumId };
-  const contentHash = createHash('sha256')
-    .update(JSON.stringify([content, canonicalEntities])).digest('hex');
+  const { contentHash, entities: canonicalEntities } = telegramPayload(content, wireEntities);
   const entities = canonicalEntities.map(({ field, kind, span, url }) => ({ field, kind, span, url }));
   // Inline targets are source evidence. The transport revision hashes the Telegram payload.
   const inline = entityFreeInlineLinks(sourceText, entities).map(({ url }) => url);

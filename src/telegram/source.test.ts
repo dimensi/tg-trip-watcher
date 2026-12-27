@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { Api, TelegramClient } from 'telegram';
@@ -8,6 +13,8 @@ import type { EventBuilder } from 'telegram/events/common';
 import { returnBigInt } from 'telegram/Helpers';
 import { UpdateConnectionState } from 'telegram/network';
 import { canCommitHistory, orderSourceRevisions, sourceRevisionKey, type HistoryCommit, type RawSourceMessage } from '../domain/ingestion';
+import { TravelStore } from '../storage';
+import { projectParse } from '../services/travelProjection';
 import {
   TelegramSourceAdapter, TelegramSourceRunner, type TelegramHistoryLease, type TelegramSourceClient,
   type TelegramSourceSink,
@@ -223,7 +230,7 @@ async function until(predicate: () => boolean) {
   }
 }
 
-test('canonical caption and UTF-16 entities preserve album members, out-of-order edits and same-second conflicts', async () => {
+test('canonical caption and UTF-16 entities preserve album members, out-of-order edits and same-second conflicts', async t => {
   const client = new Client();
   const source = await TelegramSourceAdapter.resolve(client.port, 'holidays', options);
   const photo = (id: string, fileReference: string) => new Api.MessageMediaPhoto({
@@ -254,6 +261,50 @@ test('canonical caption and UTF-16 entities preserve album members, out-of-order
   assert.deepEqual(orderSourceRevisions([live.revision, equalTime.revision]), {
     status: 'requires-reconciliation', reason: 'conflicting-revisions',
   });
+
+  const text = '1234567890 ₽';
+  const plain = source.normalize(message(18, { message: text, editDate: time + 2 }))!;
+  const tagged = source.normalize(message(18, { message: text, editDate: time + 2,
+    entities: [new Api.MessageEntityPhone({ offset: 0, length: 10 })] }))!;
+  assert.deepEqual(tagged.revision, plain.revision);
+  const changed = source.normalize(message(18, { message: '1234567891 ₽', editDate: time + 2 }))!;
+  assert.notEqual(changed.revision.contentHash, plain.revision.contentHash);
+
+  // Seed a pre-fix tie with one committed parse blocked at publication.
+  const dir = mkdtempSync(join(tmpdir(), 'phone-recovery-'));
+  const path = join(dir, 'store.sqlite');
+  const store = new TravelStore(path);
+  const sql = new Database(path);
+  t.after(() => { sql.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const entities = [{ field: 'text' as const, kind: 'MessageEntityPhone', span: { start: 0, end: 10 } }];
+  const contentHash = createHash('sha256').update(JSON.stringify([{ text }, entities])).digest('hex');
+  const legacy = { ...plain, entities, revision: { ...plain.revision, contentHash } };
+  const current = store.ingest(plain, 'p1');
+  assert.ok(store.finishParse(store.claimJob('parse')!, { status: 'success', candidates: [],
+    revision: plain.revision, parserVersion: 'p1' }));
+  const previous = store.ingest(legacy, 'p1');
+  sql.exec("UPDATE post_heads SET revision=NULL, conflict='conflicting-revisions'");
+  assert.ok(store.finishPublish(store.claimJob('publish')!, []));
+  assert.equal(store.health().reconciliationProjections, 1);
+  store.activateTextParser('p1');
+  assert.equal(store.health().revisionConflicts, 0);
+  assert.deepEqual(store.getRevisionHead(plain.revision.post), { revision: current, conflict: null });
+  assert.equal(store.listRawObservations(previous).length, 1);
+  const replayJob = store.claimJob('publish')!;
+  assert.equal(replayJob.payload.revisionKey, current);
+  const snapshot = store.getProjectionSnapshot(current, 'p1')!;
+  assert.ok(snapshot.result.status !== 'retryable-failure');
+  assert.equal(projectParse({ ...snapshot, result: snapshot.result }).status, 'current');
+  assert.ok(store.finishPublish(replayJob, [], snapshot.fence));
+  store.activateTextParser('p1');
+  assert.equal(store.claimJob('publish'), null);
+  assert.equal(store.health().reconciliationProjections, 0);
+  const next = source.normalize(message(18, { message: text, editDate: time + 3 }))!;
+  store.ingest(next, 'p1');
+  assert.equal(store.getRevisionHead(next.revision.post)?.revision, sourceRevisionKey(next.revision));
+  store.ingest(changed, 'p1');
+  store.activateTextParser('p1');
+  assert.equal(store.getRevisionHead(plain.revision.post)?.conflict, 'conflicting-revisions');
 });
 
 test('atomic page failure, restart and live overlap preserve the pinned interval and parse work', async (t) => {

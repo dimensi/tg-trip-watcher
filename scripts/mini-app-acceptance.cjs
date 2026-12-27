@@ -54,7 +54,10 @@ async function main() {
       ...Array.from({length:6},(_,i)=>`Отель ${i+1} · Пхукет\nЗаезд 2027-03-${10+i} · 7 ноч. · ${148000+i*10000} RUB · Не полная цена: регулярный рейс подбирается отдельно, его стоимость не подтверждена. · 2026-12-15 00:00 UTC\nhttps://example.invalid/quote/${i+1}`),
     ].join('\n'),
     report:(_actor,selection)=>projectReport(selection.family==='calendar' ? chartFixture() : storage,String(owner),selection,clock()),
-    searchAi:{draft:async()=>createSearchAiFixture(),get:()=>[],skipped:()=>0}});
+    searchAi:{draft:async(_text,previous)=>{
+      time += 6000;
+      return createSearchAiFixture(previous);
+    },get:()=>[],skipped:()=>0}});
   const handler=app.server.listeners('request')[0];
   app.server.removeListener('request',handler);
   app.server.on('request',(req,res)=>{
@@ -79,9 +82,11 @@ async function main() {
   });
   process.once('SIGTERM',async()=>{await app.close();await pipeline.stop();storage.close();rmSync(scratch,{recursive:true,force:true});});
 
-  function createSearchAiFixture() {
-    return [{draft:{value:{name:'Пхукет · черновик',profile:{...profile,id:'described',travelers:[],rooms:[]}},
-      pendingParty:{adults:4,children:1},clarifications:['Уточните верхнюю границу бюджета.']},rooms:2,infants:1,childDob:'2026-10-01'}];
+  function createSearchAiFixture(previous) {
+    const choice = previous ?? {draft:{expectedRevision:null,value:{...preferences,name:'Пхукет · черновик',
+      profile:{...profile,id:'described',travelers:[],rooms:[]}},pendingParty:{adults:4,children:1}},
+      rooms:2,infants:1,childDob:'2026-10-01'};
+    return [{...choice,question:previous ? undefined : 'На сколько ночей планируете поездку?'}];
   }
 
   // Supply complete, comparable flight terms for a deterministic chart.

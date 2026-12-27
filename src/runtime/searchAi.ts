@@ -7,11 +7,14 @@ import type { RawSourceMessage, SearchProfile } from '../domain';
 import type { OpenAiCosts } from '../reports/openAiCosts';
 import { aiModel, aiReasoning, aiReserve } from './aiModel';
 import { cleanKeywords, matchesKeywords } from './searchTerms';
-import { searchDialogue } from './searchDialogue';
+import { searchDialogue, type DialogueTopic } from './searchDialogue';
 import { createRelevance } from './searchRelevance';
 
 export { cleanKeywords, matchesKeywords } from './searchTerms';
-export type SearchDraftChoice = { draft: ProfileDraft; rooms: number; childDob?: string; infants?: number; question?: string };
+export type SearchDraftChoice = {
+  draft: ProfileDraft; rooms: number; childDob?: string; infants?: number; question?: string;
+  topic?: DialogueTopic; skipped?: DialogueTopic[]; reviewed?: boolean;
+};
 type ActiveSearch = { owner: string; id: string; destinations: readonly string[]; terms?: readonly string[] };
 type Transport = (request: ChatCompletionCreateParamsNonStreaming, signal?: AbortSignal) => Promise<ChatCompletion>;
 const keywordShape = z.strictObject({ keywords: z.array(z.string()) });

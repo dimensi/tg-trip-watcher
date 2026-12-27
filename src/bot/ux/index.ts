@@ -13,8 +13,8 @@ import type {
 import type { SearchProfile } from '../../domain';
 import {
   ageText, ageToday, arrangeRooms, birthDate, criteriaFields, criterionField, dates, dateWindow, departureDay, describeProfile, editProfile, fieldHint,
-  FieldError, fillRooms, flightOnly, moveTraveler, needsRooms, newProfile, partyInputs, placeName, places, plural, profileFields, roomsText, withOrigins,
-  needsInfantAge, searchSummary, setProfileField, setRooms, travelerLabel, validateProfile, withParty,
+  FieldError, autoParty, dialogueDraft, dialogueReview, flightOnly, moveTraveler, needsRooms, newProfile, partyInputs, placeName, places, plural, profileFields, roomsText, withOrigins,
+  needsInfantAge, searchSummary, setProfileField, setRooms, travelerLabel, validateProfile,
   type DraftField, type PartyInputs, type ProfileDraft, type ProfileField, type TravelerInput,
 } from './profile';
 
@@ -214,7 +214,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     delete session.prompt;
   }
 
-  async function screen(ctx: C, actor: BotUxActor, text: string, rows: Rows<C>, webApp?: string): Promise<void> {
+  async function screen(ctx: C, actor: BotUxActor, text: string, rows: Rows<C>, webApp?: string, onText?: TextAction<C>): Promise<void> {
     if (!authorized(actor)) return;
     const session = sessionFor(actor);
     clear(session);
@@ -231,6 +231,8 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
       const sent = await ctx.reply(last, { ...telegramNoPreview, reply_markup: keyboard });
       group.messageId = sent.message_id;
       session.screen = group;
+      if (onText) session.prompt = { messageId: sent.message_id, timestamp: sent.date, accept: onText,
+        cancel: menu, acceptCaption: false, plain: true };
     } catch (error) {
       remove(group);
       throw error;
@@ -266,7 +268,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     if (!authorized(actor)) return;
     const session = sessionFor(actor);
     clear(session);
-    const suffix = plain ? '\n\nОтправьте текст. Для отмены напишите «отмена».' : '\n\nОтветьте на это сообщение. Для отмены напишите «отмена».';
+    const suffix = plain ? '' : '\n\nОтветьте на это сообщение. Для отмены напишите «отмена».';
     const sent = await ctx.reply(text + suffix, {
       ...telegramNoPreview, reply_markup: plain ? undefined : { force_reply: true },
     });
@@ -316,20 +318,27 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     ]);
   }
 
-  async function describeSearch(ctx: C, actor: BotUxActor, prior?: SearchDraftChoice, question?: string): Promise<void> {
+  async function describeSearch(ctx: C, actor: BotUxActor, prior?: SearchDraftChoice, question?: string,
+    back: Action<C> = prior && !prior.question ? (c, a) => described(c, a, prior) : menu): Promise<void> {
+    await prompt(ctx, actor, question ?? 'Куда хочется поехать? Напишите всё, что уже решили. Я уточню остальное по одному вопросу.'
+      + '\n\nМожно ответить «неважно», перейти к итогу словом «начинай» или написать «пошагово» для ручного ввода.',
+    searchAnswer(prior, back), back, false, true);
+  }
+
+  function searchAnswer(prior?: SearchDraftChoice, back: Action<C> = menu): TextAction<C> {
     const ai = travel?.searchAi;
-    const back: Action<C> = prior ? (c, a) => editor(c, a, prior.draft) : menu;
-    await prompt(ctx, actor, question ?? 'Опишите поездку своими словами: куда, откуда, когда и кто едет. Для ручного заполнения напишите «пошагово».', async (c, a, text) => {
-      if (!prior && text.trim().toLocaleLowerCase('ru') === 'пошагово') return wizard(c, a, newProfile());
-      if (text.length > 1500) return describeSearch(c, a, prior, 'Сократите ответ до 1500 символов.');
+    return async (c, a, text) => {
+      if (text.toLocaleLowerCase('ru') === 'пошагово') return prior
+        ? editor(c, a, dialogueDraft(prior)) : wizard(c, a, newProfile());
+      if (text.length > 1500) return describeSearch(c, a, prior, 'Сократите ответ до 1500 символов.', back);
       if (!ai) {
         const { draft, warnings } = await interpretSearch(text, ports.llm);
         return editor(c, a, autoParty(draft, partyInputs(draft)), warnings.slice(1).join('\n'));
       }
       const choices = await ai.draft(text, prior).catch(() => undefined);
-      if (choices === undefined) return describeSearch(c, a, prior, 'Черновик сейчас недоступен. Попробуйте ещё раз.');
-      if (!choices.length) return describeSearch(c, a, prior, 'Не удалось выделить параметры поиска. Опишите другими словами.');
-      if (choices.length === 1) return described(c, a, choices[0]);
+      if (choices === undefined) return describeSearch(c, a, prior, 'Черновик сейчас недоступен. Попробуйте ещё раз.', back);
+      if (!choices.length) return describeSearch(c, a, prior, 'Не удалось выделить параметры поиска. Опишите другими словами.', back);
+      if (choices.length === 1) return described(c, a, choices[0], back);
       await screen(c, a, 'Кто едет?', [
         ...choices.map((choice): Button<C>[] => [[
           peopleText(choice.draft.pendingParty!.adults, choice.draft.pendingParty!.children)
@@ -338,7 +347,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
         ]]),
         [menuButton],
       ]);
-    }, back, false, true);
+    };
   }
 
   const peopleText = (adults: number, children: number) => [
@@ -346,26 +355,18 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     ...(children ? [children + ' ' + plural(children, ['ребёнок', 'ребёнка', 'детей'])] : []),
   ].join(', ');
 
-  function described(ctx: C, actor: BotUxActor, choice: SearchDraftChoice): Promise<void> {
-    const { draft, rooms, childDob, infants } = choice;
-    if (choice.question) return describeSearch(ctx, actor, choice, choice.question);
-    const inputs = partyInputs(draft);
-    const age = childDob && birthDate(draft.value.profile, childDob);
-    const party = age ? { ...inputs, children: inputs.children.map((child, index) => index ? child : { ...child, age }) } : inputs;
-    return editor(ctx, actor, autoParty({ ...draft, infants }, party, rooms));
-  }
-
-  function autoParty(draft: ProfileDraft, { adults, children }: PartyInputs, proposed?: number): ProfileDraft {
-    const accepted = withParty(draft, adults, children);
-    const profile = accepted.value.profile;
-    const old = draft.value.profile;
-    if (flightOnly(profile) && !profile.rooms.length) return accepted;
-    if (old.rooms.length && (!proposed || proposed === old.rooms.length)
-      && old.travelers.filter(person => person.role === 'adult').length === adults.length) {
-      return fillRooms(accepted);
-    }
-    const count = proposed ?? Math.max(1, Math.ceil(adults.length / 2));
-    return setRooms(accepted, arrangeRooms(profile.travelers, count, old.rooms));
+  function described(ctx: C, actor: BotUxActor, choice: SearchDraftChoice, back?: Action<C>): Promise<void> {
+    if (choice.question) return describeSearch(ctx, actor, choice, choice.question, back);
+    const draft = dialogueDraft(choice);
+    const value = validateProfile(draft);
+    if (!value) return editor(ctx, actor, draft);
+    const next = { ...choice, draft };
+    const label = draft.expectedRevision === null && value.enabled ? 'Начать поиск' : 'Сохранить поиск';
+    const save = applyMutation({ kind: 'save-profile', value, expectedRevision: draft.expectedRevision }, 'Поиск сохранён.');
+    return screen(ctx, actor, dialogueReview(draft) + '\n\nМожно написать, что изменить, или подтвердить кнопкой.', [
+      [[label, save], ['Изменить', (c, a) => editor(c, a, draft)]],
+      [['Уточнить словами', (c, a) => describeSearch(c, a, next, 'Что изменить в поиске?')], ['Отмена', menu]],
+    ], undefined, searchAnswer(next, (c, a) => described(c, a, next)));
   }
 
   // Пошагово: a name, a clear destination, the route and dates, then the party and rooms on buttons.

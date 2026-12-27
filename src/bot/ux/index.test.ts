@@ -248,6 +248,8 @@ test('natural search saves only resolved route, flight and duration criteria aft
   assert.deepEqual(turns[1].previous?.draft,initial);
   assert.equal(dialogue.mutations.length,0);
   assert.match(dialogue.latest().payload.text,/Семейный поиск/u);
+  assert.doesNotMatch(dialogue.latest().payload.text,/Бюджет на всех: любой/);
+  assert.ok(!dialogue.latest().payload.reply_markup?.inline_keyboard?.flat().some(item=>item.text==='Даты вылета'));
   const staleStart = dialogue.button('Начать поиск');
   await dialogue.click('Уточнить словами');
   await dialogue.message('поменяй бюджет');
@@ -282,4 +284,14 @@ test('natural search saves only resolved route, flight and duration criteria aft
   assert.deepEqual(edited.value.profile.travelers,party);
   assert.deepEqual(edited.value.profile.rooms,rooms);
   assert.equal(edited.value.profile.tezFamilyConsent,true);
+
+  await dialogue.click('К поискам');
+  await dialogue.click('Создать поиск');
+  await dialogue.message('Едем семьёй');
+  await dialogue.message('В январе');
+  const superseded = dialogue.button('Начать поиск');
+  await dialogue.message('поменяй бюджет');
+  assert.match(dialogue.latest().payload.text,/Какой бюджет/u);
+  await dialogue.callback(superseded);
+  assert.equal(dialogue.mutations.length,2);
 });

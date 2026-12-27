@@ -172,6 +172,7 @@ function listSearches(onHome = false) {
       if (!live) { persistDraft(null); await navigate('searches'); return message('Поиск удалён, черновик очищен.'); }
       if (live.revision !== resume.settings.revision) return message('Поиск изменился. Черновик не может перезаписать новую версию; удалите его, чтобы начать с актуальных данных.');
     }
+    if (resume.kind === 'review') return reviewSearch(resume);
     editSearch(resume.settings, resume.choice, resume);
   }),
   button('Удалить черновик',() => { if (confirm('Удалить несохранённый черновик?')) { persistDraft(null); listSearches(onHome); } })));
@@ -393,7 +394,7 @@ function partyEditor(form, caption, previous, choice, trip, restored) {
 
 function editSearch(settings, choice, restored) {
   const pending = pendingDraft();
-  if (!restored && pending && !(choice && pending.kind === 'description') && !confirm('Заменить несохранённый черновик?')) return;
+  if (!restored && pending && !(choice && ['description','review'].includes(pending.kind)) && !confirm('Заменить несохранённый черновик?')) return;
   const id = ++generation;
   const { profile:previous } = settings ?? home.searchDefaults;
   const { hard, preferred, notifications } = previous;
@@ -592,10 +593,11 @@ function draftForm(previous = '', state = {}) {
   text.value = previous || '';
   const snapshot = () => ({kind:'description',text:text.value,continuation:state.continuation,profileId:state.profileId,question:state.question});
   text.oninput = () => persistDraft(snapshot());
-  content.replaceChildren(block('Новый поиск',
-    display(state.question || (state.profileId || state.continuation ? 'Что изменить в поиске?' : 'Опишите поездку своими словами. Перед запуском можно поправить детали.')),
-    el('label',{},'Описание поездки',text),
-    button('Подготовить черновик',async () => {
+  content.replaceChildren(block(state.profileId ? 'Изменить поиск' : 'Новый поиск',
+    display(state.question || (state.profileId || state.continuation ? 'Что изменить в поиске?' : 'Куда хочется поехать? Напишите всё, что уже решили.')),
+    el('label',{},state.question ? 'Ваш ответ' : 'Описание поездки',text),
+    state.question ? display('Можно ответить «неважно» или написать «начинай», чтобы перейти к итогу.') : null,
+    button(state.question ? 'Ответить' : 'Продолжить',async () => {
       let result;
       try { result = await api('action',{kind:'draft',text:text.value.trim(),id:state.profileId,continuation:state.continuation}); }
       catch (error) { if (id === generation) throw error; return; }
@@ -605,11 +607,17 @@ function draftForm(previous = '', state = {}) {
       const next = (choice, index) => {
         const continuation = continuations?.[index];
         if (choice.question) {
-          const nextState = {continuation,question:choice.question};
+          const nextState = {continuation,question:choice.question,profileId:state.profileId};
           persistDraft({kind:'description',text:'',...nextState});
           return draftForm('',nextState);
         }
         const settings = {...choice.draft.value,revision:choice.draft.expectedRevision ?? undefined};
+        if (result.reviews?.[index]) {
+          const requestId = crypto.randomUUID();
+          const review = {kind:'review',settings,choice:{...choice,continuation},requestId,summary:result.reviews[index]};
+          persistDraft(review);
+          return reviewSearch(review);
+        }
         return editSearch(settings,{...choice,continuation});
       };
       if (choices.length === 1) return next(choices[0],0);
@@ -620,6 +628,20 @@ function draftForm(previous = '', state = {}) {
           + ' · ' + choice.rooms + ' ' + plural(choice.rooms,['номер','номера','номеров']),()=>next(choice,index));
       })));
     },true),button('Пошагово',() => { persistDraft(null); editSearch(); })));
+}
+function reviewSearch({settings,choice,requestId,summary}) {
+  const id = ++generation;
+  content.replaceChildren(block('Проверьте поиск',display(summary),
+    button(settings.revision ? 'Сохранить поиск' : 'Начать поиск',async()=>{
+      await api('action',{kind:'save-profile',value:choice.draft.value,
+        expectedRevision:choice.draft.expectedRevision,requestId});
+      if (pendingDraft()?.requestId === requestId) persistDraft(null);
+      if (id === generation) await navigate('searches');
+    },true),
+    row(button('Уточнить словами',()=>draftForm('',{continuation:choice.continuation,
+      profileId:settings.revision ? settings.profile.id : undefined})),
+    button('Изменить',()=>editSearch(settings,choice))),
+    button('Отмена',()=>{ persistDraft(null); return navigate('searches'); })));
 }
 function keywords(saved) {
   generation++;

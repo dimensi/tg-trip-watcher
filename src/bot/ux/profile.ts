@@ -440,6 +440,26 @@ export function fillRooms(draft: ProfileDraft): ProfileDraft {
     : flightOnly(draft.value.profile) ? [] : [{ id: '1', travelerIds: travelers.map(({ id }) => id) }]);
 }
 
+export function autoParty(draft: ProfileDraft, { adults, children }: PartyInputs, proposed?: number): ProfileDraft {
+  const accepted = withParty(draft, adults, children);
+  const profile = accepted.value.profile;
+  const old = draft.value.profile;
+  if (flightOnly(profile) && !profile.rooms.length) return accepted;
+  if (old.rooms.length && (!proposed || proposed === old.rooms.length)
+    && old.travelers.filter(person => person.role === 'adult').length === adults.length) return fillRooms(accepted);
+  const count = proposed ?? Math.max(1, Math.ceil(adults.length / 2));
+  return setRooms(accepted, arrangeRooms(profile.travelers, count, old.rooms));
+}
+
+export function dialogueDraft({ draft, rooms, childDob, infants }: {
+  draft: ProfileDraft; rooms: number; childDob?: string; infants?: number;
+}): ProfileDraft {
+  const inputs = partyInputs(draft);
+  const age = childDob && birthDate(draft.value.profile, childDob);
+  const party = age ? { ...inputs, children: inputs.children.map((child, index) => index ? child : { ...child, age }) } : inputs;
+  return autoParty({ ...draft, infants }, party, rooms);
+}
+
 export function setProfileField(draft: ProfileDraft, field: DraftField, value: string): ProfileDraft {
   const settings = draft.value;
   const profile = settings.profile;
@@ -549,6 +569,50 @@ export function searchSummary(profile: SearchProfile): string {
   const requested = profile.intent?.places.map(p => [p.country, p.region, p.area].filter(Boolean).join(' · ')).join(' или ');
   return (placeList(originIds ?? originAirports ?? []) || 'Любой город вылета')
     + ' → ' + (requested || placeList(destinationIds ?? destinationAirports ?? []) || 'Любое направление');
+}
+
+function dialoguePlaces(profile: SearchProfile) {
+  return profile.intent?.places.map(p => p.area ? [p.region ?? p.country, p.area].join(' · ') : p.region ?? p.country)
+    .join(' или ') || placeList(profile.hard.destinationIds ?? profile.hard.destinationAirports ?? []);
+}
+
+function dialogueDates({ from, to }: NonNullable<Criteria['departureDates']>) {
+  if (!from || !to || from.slice(0, 7) !== to.slice(0, 7)) return dateWindow({ from, to });
+  const end = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+    .format(new Date(to)).replace(/\s*г\.$/u, '');
+  return (from === to ? '' : Number(from.slice(8)) + '–') + end;
+}
+
+export function dialogueIntro({ value: { profile }, pendingParty }: ProfileDraft) {
+  const place = dialoguePlaces(profile);
+  if (!place) return '';
+  const dates = profile.hard.departureDates;
+  return 'Ищем: ' + [place, dates && dialogueDates(dates), pendingParty && peopleCount(pendingParty.adults, pendingParty.children)]
+    .filter(Boolean).join(', ') + '.';
+}
+
+export function dialogueReview({ value: { name, profile } }: ProfileDraft): string {
+  const { hard, intent, travelers, rooms } = profile;
+  const extra = (tier: 'hard' | 'preferred') => criteriaFields.flatMap(field => {
+    if (tier === 'hard' && ['originIds','destinationIds','departureDates','nights','totalBudget'].includes(field.key)) return [];
+    const value = field.get(profile[tier]);
+    return value === undefined ? [] : [field.label + ': ' + field.show(value)];
+  });
+  const must = [...(intent?.must ?? []), ...extra('hard')];
+  const prefer = [...(intent?.prefer ?? []), ...extra('preferred')];
+  const money = hard.totalBudget;
+  return [
+    dialoguePlaces(profile) || name,
+    'Вылет: ' + (placeList(hard.originIds ?? []) || 'любой город'),
+    hard.departureDates && dialogueDates(hard.departureDates),
+    hard.nights && nightWindow(hard.nights) + ' ' + plural(hard.nights.max ?? hard.nights.min!, ['ночь','ночи','ночей']),
+    partyText(travelers) + (rooms.length === 1 ? ' · 1 номер' : ''),
+    rooms.length > 1 && roomsText(travelers, rooms),
+    money && 'До ' + money.amount.split('.').map((part, i) => i ? part : new Intl.NumberFormat('ru-RU').format(BigInt(part))).join(',')
+      + ' ' + (money.currency === 'RUB' ? '₽' : money.currency) + ' на всех',
+    must.length && 'Обязательно: ' + must.join('; '),
+    prefer.length && 'Желательно: ' + prefer.join('; '),
+  ].filter(Boolean).join('\n');
 }
 
 export function describeProfile(draft: ProfileDraft): string {

@@ -7,7 +7,7 @@ import { SearchProfileSchema } from '../domain/profile';
 import { families, filters, initialReport, reportText, type ReportSelection } from '../reports/projection';
 import type { ReportView } from '../reports/render';
 import { searchSummary, type BotUxActor, type BotUxPorts, type OfferView } from '../bot/ux';
-import { dateWindow, editProfile, newProfile, searchPlaces } from '../bot/ux/profile';
+import { dateWindow, dialogueDraft, dialogueReview, editProfile, newProfile, searchPlaces, validateProfile } from '../bot/ux/profile';
 import { summarizeTez } from '../bot/ux/sourceSummary';
 import { channelLocator } from '../telegram/channelLocator';
 import type { MiniAppConfig } from './miniAppConfig';
@@ -202,14 +202,19 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
           if (!profile) return json(res,404,{});
           previous = { draft: editProfile(profile,false), rooms: profile.profile.rooms.length || 1 };
         }
-        const choices = await searchAi.draft(action.text,previous);
+        const choices = (await searchAi.draft(action.text,previous)).map(choice => {
+          if (choice.question) return choice;
+          const draft = dialogueDraft(choice);
+          return validateProfile(draft) ? { ...choice, draft } : choice;
+        });
+        const reviews = choices.map(choice => !choice.question && validateProfile(choice.draft) ? dialogueReview(choice.draft) : null);
         const continuations = choices.map(choice => {
           while (conversations.size >= 100) conversations.delete(conversations.keys().next().value!);
           const key = randomUUID();
           conversations.set(key,{owner:owner.ownerUserId,expires:now + 30 * 60_000,choice});
           return key;
         });
-        return json(res,200,{choices,continuations});
+        return json(res,200,{choices,continuations,reviews});
       }
       const words = await searchAi.generate(destinations,true);
       return json(res,200,{words});

@@ -82,7 +82,7 @@ const answer = {
   nights: { changed: true, value: { min: 7, max: 12 } },
   totalBudget: { changed: true, value: { amount: '200000', currency: 'RUB' } },
   direct: unchanged, party: { changed: true, value: { adults: 2, children: 1, infants: 1, rooms: 1 } },
-  question: 'Откуда вылетаете?',
+  question: 'Откуда вылетаете?', topic: 'origin', detailQuote:null, skipped: [], finishRequested: false,
 };
 
 test('grounded family criteria survive incomplete model output', async () => {
@@ -100,7 +100,7 @@ test('grounded family criteria survive incomplete model output', async () => {
   assert.equal(first.infants, 1);
   const [continued] = await searchDialogue('из Москвы', first, async (schema, _instruction, input) => {
     const context = JSON.parse(input);
-    assert.equal(context.previous.question, 'Откуда вылетаете?');
+    assert.match(context.previous.question, /Петербурга.*Москву/);
     assert.ok(!input.includes(first.draft.value.profile.id));
     return schema.parse({ ...answer, destinationsChanged: false, origins: { changed: true, value: ['Москва'] },
       departureDates: unchanged, nights: unchanged, totalBudget: unchanged, party: unchanged, question: null });
@@ -111,6 +111,34 @@ test('grounded family criteria survive incomplete model output', async () => {
   assert.equal(continued.draft.value.profile.id, first.draft.value.profile.id);
   assert.equal(continued.draft.expectedRevision, first.draft.expectedRevision);
   assert.equal(continued.question, undefined);
+
+  const partial = { ...answer, question:null, topic:null, nights:unchanged, totalBudget:unchanged,
+    party:{ changed:true, value:{adults:2, children:0, infants:0, rooms:null} },
+    intent:{ ...answer.intent, places:['Фуджейра','Шарджа'].map(region=>({country:'ОАЭ',region,area:null})) } };
+  const [uae] = await searchDialogue('На двоих Фуджеру или Шаржу. В январе после 10.', undefined,
+    async schema => schema.parse(partial), now);
+  assert.match(uae.question!, /Фуджейра или Шарджа, 11–31 января 2027, 2 взрослых/);
+  assert.equal(uae.topic, 'origin');
+  const follow = { ...partial, destinationsChanged:false, departureDates:unchanged, party:unchanged };
+  const [flexible] = await searchDialogue('неважно',uae,async schema=>schema.parse(follow),now);
+  assert.equal(flexible.topic,'nights');
+  const [duration] = await searchDialogue('7–12 ночей',flexible,async schema=>schema.parse({...follow,nights:answer.nights}),now);
+  assert.equal(duration.topic,'budget');
+  const [ready] = await searchDialogue('неважно',duration,async schema=>schema.parse(follow),now);
+  assert.equal(ready.question,undefined);
+  assert.deepEqual(ready.draft.value.profile.hard.nights,answer.nights.value);
+  const [early] = await searchDialogue('начинай искать',uae,async schema=>schema.parse(follow),now);
+  assert.equal(early.question,undefined);
+  const [both] = await searchDialogue('Оба, 7–12 ночей, до 200к',uae,async schema=>schema.parse({
+    ...follow, origins:{changed:true,value:['Москва','Петербург']}, nights:answer.nights,totalBudget:answer.totalBudget,
+  }),now);
+  assert.deepEqual(both.draft.value.profile.hard.originIds,['MOW','LED']);
+  assert.equal(both.question,undefined);
+  const detail = {...follow,topic:'detail',question:'До 10 минут пешком до моря подойдёт?',detailQuote:'до моря пешком'};
+  const [clarify] = await searchDialogue('Хочу до моря пешком',both,async schema=>schema.parse(detail),now);
+  assert.equal(clarify.question,detail.question);
+  const [settled] = await searchDialogue('Да',clarify,async schema=>schema.parse({...detail,question:'Только прямые рейсы?'}),now);
+  assert.equal(settled.question,undefined);
 });
 
 test('restore an explicit resort and merge only equivalent party layouts', async () => {

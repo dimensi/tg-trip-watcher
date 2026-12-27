@@ -198,6 +198,7 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   };
   const first = await turn({kind:'draft',text:'Хочу поездку'});
   assert.equal(first.choices[0].question,'Когда летим?');
+  assert.equal(first.reviews[0],null);
   assert.equal(aiCalls[0].previous,undefined);
   assert.equal(JSON.parse((await send('/api/home',sign(owner))).body).profiles.length,1);
   const continued = await turn({kind:'draft',text:'неважно',continuation:first.continuations[0],
@@ -215,6 +216,7 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.deepEqual(JSON.parse(JSON.stringify(aiCalls[3].previous)),editing.choices[0]);
   assert.deepEqual(complete.choices[0].draft.value.profile.travelers,reopened.profile.travelers);
   assert.deepEqual(complete.choices[0].draft.value.profile.rooms,reopened.profile.rooms);
+  assert.match(complete.reviews[0],/7 ночей/);
   assert.equal(JSON.parse((await send('/api/profile?id=family',sign(owner))).body).revision,reopened.revision);
 
   // An abandoned dialogue does not write; a concurrent explicit save makes its revision stale.

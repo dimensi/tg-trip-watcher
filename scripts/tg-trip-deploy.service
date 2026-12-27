@@ -1,0 +1,11 @@
+[Unit]
+Description=Deploy a verified tg-trip-watcher release through local Coolify
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/tg-trip-watcher/deploy.env
+LoadCredential=coolify:%h/.config/tg-trip-watcher/coolify.token
+ExecStart=/usr/bin/python3 -I %h/.local/lib/tg-trip-watcher/deploy_home.py
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=yes

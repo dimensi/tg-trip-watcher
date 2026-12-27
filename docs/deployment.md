@@ -2,6 +2,9 @@
 
 Publish the tested image as `ghcr.io/dimensi/tg-trip-watcher:<full-commit-sha>`.
 
+For normal `main` releases see the [private Coolify deployment runbook](coolify-deployment.md).
+The GitHub Actions gate controls publication of a release marker, not LAN access.
+
 ## Publish from the release branch
 
 Dispatch the `Deploy` workflow from

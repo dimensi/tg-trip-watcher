@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a successful main release of tg-trip-watcher
+
+[Timer]
+OnStartupSec=30s
+OnUnitInactiveSec=3min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

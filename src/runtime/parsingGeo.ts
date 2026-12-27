@@ -7,7 +7,7 @@ const extraCountries = new Set(['GB', 'FR']);
 const countries = ['TR', 'EG', 'AE', 'TH', 'VN', 'RU', 'CN', 'MV', 'LK', 'TZ', 'GE', 'AM', 'GB', 'FR'];
 const zones = new Map([
   ['MOW', 'Europe/Moscow'], ['LED', 'Europe/Moscow'], ['IST', 'Europe/Istanbul'],
-  ['BKK', 'Asia/Bangkok'], ['HKT', 'Asia/Bangkok'], ['DXB', 'Asia/Dubai'],
+  ['BKK', 'Asia/Bangkok'], ['HKT', 'Asia/Bangkok'], ['DXB', 'Asia/Dubai'], ['FUJ', 'Asia/Dubai'],
   ['BJS', 'Asia/Shanghai'], ['LON', 'Europe/London'], ['PAR', 'Europe/Paris'],
 ]);
 

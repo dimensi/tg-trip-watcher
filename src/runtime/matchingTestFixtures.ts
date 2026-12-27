@@ -47,7 +47,7 @@ export function fixture(t: TestContext, parser: (message: RawSourceMessage) => R
       ...matching, clock: () => time, verifyCanonicalIdentity: () => true,
       verifyTransportPermalink: (message, url) => message.links.includes(url),
       parser: { version: 'fixture-1', async parse(message) { parses++; return { status: 'result', result: parser(message) }; } },
-      intelligence: { evaluate(input) {
+      intelligence: { assess: matching.intelligence.assess, evaluate(input) {
         const result = matching.intelligence.evaluate(input);
         evaluations.push({ input, result });
         return result;

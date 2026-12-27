@@ -39,6 +39,15 @@ test('TEZ preserves observed group total and uses row composition, flags and all
   assert.equal(result.entries.length, 1);
   assert.deepEqual(result.issues, ['row-composition-mismatch', 'unknown-row-composition', 'invalid-row-money']);
   const [{ message, result: parsed }] = result.entries;
+  assert.equal(message.structuredFacts?.['stay.country'], 'Таиланд');
+  assert.equal(message.structuredFacts?.['stay.area'], undefined, 'a hotel name is not district evidence');
+  const enriched = mapTezResult(source, { ...context, hotelAreas: new Map([[390092, 'Ката']]) }).entries[0];
+  assert.equal(enriched.message.structuredFacts?.['stay.area'], 'Ката');
+  assert.equal(enriched.result.status, 'partial');
+  if (enriched.result.status !== 'partial') throw new Error('Expected partial parse');
+  assert.equal(enriched.result.candidates[0].terms.stayArea, 'Ката');
+  assert.ok(enriched.result.candidates[0].evidence.stayArea?.locators.every(locator =>
+    resolvesEvidenceLocator(locator, enriched.message)));
   assert.equal(parsed.status, 'partial');
   if (parsed.status !== 'partial') throw new Error('Expected partial parse');
   assert.deepEqual(parsed.issues, ['availability-unconfirmed', 'separate-regular-flight-selection']);

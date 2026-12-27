@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatCompletion } from 'openai/resources/chat/completions';
-import { openSearchAi, searchDraftChoice } from './searchAi';
-import { describeProfile, needsInfantAge, partyInputs, withParty } from '../bot/ux/profile';
+import { openSearchAi } from './searchAi';
+import { searchDialogue } from './searchDialogue';
+import { newProfile } from '../bot/ux/profile';
 import type { RawSourceMessage } from '../domain';
 
 const reply = (value: unknown) => ({
@@ -72,66 +73,66 @@ test('known geographic mismatch skips paid extraction, unknown and broad searche
 });
 
 const now = new Date('2026-12-15T12:00:00Z');
-const extracted = {
-  origins: ['LED'], destinations: ['TH'], year: 2027, minNights: 14, maxNights: 14,
-  durationEvidence: '14 ночей', direct: 'required' as const,
-  parties: [{ adults: 4, children: 1, rooms: 2 }], clarifications: ['rooms' as const],
+const unchanged = { changed: false, value: null };
+const answer = {
+  intent: { summary: 'Семейный отдых', places: [{ country: 'Таиланд', region: 'Пхукет', area: 'Ката' }],
+    must: [], prefer: ['спокойный отель'], keywords: ['Ката', 'Kata', 'Пхукет', 'Phuket'] },
+  destinationsChanged: true, origins: unchanged,
+  departureDates: { changed: true, value: { from: '2027-01-11', to: '2027-01-31' } },
+  nights: { changed: true, value: { min: 7, max: 12 } },
+  totalBudget: { changed: true, value: { amount: '200000', currency: 'RUB' } },
+  direct: unchanged, party: { changed: true, value: { adults: 2, children: 1, infants: 1, rooms: 1 } },
+  question: 'Откуда вылетаете?',
 };
 
-test('grounded family criteria survive incomplete model output', () => {
-  const familyRequest = 'Из Петербурга в Таиланд в марте или апреле 2027, 2 взрослых и младенец, плюс родители, 14 ночей, бюджет 350000 рублей, только прямой рейс.';
-  const [family] = searchDraftChoice(familyRequest, extracted, now);
-  assert.deepEqual(family.draft.value.profile.hard, {
-    originIds: ['LED'], destinationIds: ['TH'], departureDates: { from: '2027-03-01', to: '2027-04-30' },
-    nights: { min: 14, max: 14 }, totalBudget: { amount: '350000', currency: 'RUB' }, maxFlightStops: 0,
-  });
-  assert.deepEqual(family.draft.pendingParty, { adults: 4, children: 1 });
-  assert.equal(family.rooms, 2);
-  assert.equal(family.infants, 1);
-  assert.match(describeProfile(family.draft), /Подтвердите число номеров/u);
-  for (const parties of [[{ adults: 2, children: 1, rooms: 1 }], [{ adults: 4, children: 0, rooms: 2 }], []]) {
-    const [partial] = searchDraftChoice(familyRequest, { ...extracted, parties }, now);
-    assert.deepEqual(partial.draft.pendingParty, family.draft.pendingParty);
-    assert.equal(partial.rooms, 2);
-    assert.equal(partial.infants, 1);
-    assert.equal(partial.childDob, undefined);
-    const { adults, children } = partyInputs(partial.draft);
-    const pendingAge = withParty({ ...partial.draft, infants: partial.infants }, adults, children);
-    assert.deepEqual(pendingAge.value.profile.travelers.find(person => person.role === 'child')?.age, { kind: 'unknown' });
-    assert.equal(needsInfantAge(pendingAge), true);
-  }
-  const [uncertain] = searchDraftChoice('В Таиланд в марте или мае 2027, бюджет 350 тысяч, пусть будут родители или дети.',
-    { ...extracted, parties: [], clarifications: ['party'] }, now);
-  assert.equal(uncertain.draft.pendingParty, undefined);
-  assert.deepEqual(uncertain.draft.value.profile.hard, {
-    originIds: ['LED'], destinationIds: ['TH'], departureDates: undefined, nights: undefined, totalBudget: undefined,
-  });
-  assert.deepEqual(uncertain.draft.clarifications,
-    ['Уточните, кто едет.', 'Уточните даты вылета.', 'Уточните общий бюджет и валюту.']);
+test('grounded family criteria survive incomplete model output', async () => {
+  const [first] = await searchDialogue('Ката после 10 января до 31, 7–12 ночей, 200к за всех', undefined,
+    async (schema, _instruction, input) => {
+      assert.equal(JSON.parse(input).referenceDate, '2026-12-15');
+      return schema.parse(answer);
+    }, now);
+  assert.deepEqual(first.draft.value.profile.hard.departureDates, { from: '2027-01-11', to: '2027-01-31' });
+  assert.deepEqual(first.draft.value.profile.hard.nights, { min: 7, max: 12 });
+  assert.deepEqual(first.draft.value.profile.hard.totalBudget, { amount: '200000', currency: 'RUB' });
+  assert.equal(first.draft.value.profile.hard.originIds, undefined);
+  assert.deepEqual(first.draft.value.profile.hard.destinationIds, ['HKT']);
+  assert.deepEqual(first.draft.pendingParty, { adults: 2, children: 1 });
+  assert.equal(first.infants, 1);
+  const [continued] = await searchDialogue('из Москвы', first, async (schema, _instruction, input) => {
+    const context = JSON.parse(input);
+    assert.equal(context.previous.question, 'Откуда вылетаете?');
+    assert.ok(!input.includes(first.draft.value.profile.id));
+    return schema.parse({ ...answer, destinationsChanged: false, origins: { changed: true, value: ['Москва'] },
+      departureDates: unchanged, nights: unchanged, totalBudget: unchanged, party: unchanged, question: null });
+  }, now);
+  assert.deepEqual(continued.draft.value.profile.hard.originIds, ['MOW']);
+  assert.deepEqual(continued.draft.value.profile.hard.nights, { min: 7, max: 12 });
+  assert.deepEqual(continued.draft.value.profile.hard.destinationIds, ['HKT']);
+  assert.equal(continued.draft.value.profile.id, first.draft.value.profile.id);
+  assert.equal(continued.draft.expectedRevision, first.draft.expectedRevision);
+  assert.equal(continued.question, undefined);
 });
 
-test('restore an explicit resort and merge only equivalent party layouts', () => {
-  const request = 'Хотим на Пхукет в начале весны в 2027, когда еще сезон не закончился, 1 младенец, 4 взрослых или 1 младенец + два взрослых + два взрослых, подешевле';
-  const model = { ...extracted, origins: [], clarifications: [], parties: [
-    { adults: 4, children: 1, rooms: 1 }, { adults: 2, children: 1, rooms: 1 },
-  ] };
-  for (const destinations of [['TH'], []]) {
-    for (const parties of [model.parties, ...model.parties.map(party => [party])]) {
-      const choices = searchDraftChoice(request, { ...model, destinations, parties }, now);
-      assert.equal(choices.length, 1);
-      const [choice] = choices;
-      assert.deepEqual(choice.draft.pendingParty, { adults: 4, children: 1 });
-      assert.equal(choice.rooms, 2);
-      assert.equal(choice.infants, 1);
-      assert.deepEqual(choice.draft.value.profile.hard, {
-        originIds: ['LED'], destinationIds: ['HKT'], departureDates: { from: '2027-03-01', to: '2027-03-31' },
-        nights: undefined, totalBudget: undefined,
-      });
-    }
-  }
-  const choices = searchDraftChoice('Из любого города, куда угодно, например на Пхукет. 1 младенец + 2 взрослых + 2 взрослых или 2 взрослых и 1 младенец.',
-    { ...model, origins: ['LED'], destinations: ['HKT'] }, now);
-  assert.deepEqual(choices.map(({ draft }) => draft.pendingParty), [{ adults: 4, children: 1 }, { adults: 2, children: 1 }]);
-  assert.ok(choices.every(({ draft }) => draft.value.profile.hard.originIds === undefined
-    && draft.value.profile.hard.destinationIds === undefined));
+test('restore an explicit resort and merge only equivalent party layouts', async () => {
+  const draft = newProfile();
+  const profile = { ...draft.value.profile, hard: { destinationIds: ['FUJ'], nights: { min: 14, max: 14 } },
+    travelers: [{ id: 'adult1', role: 'adult' as const, age: { kind: 'unknown' as const } },
+      { id: 'child1', role: 'child' as const, age: { kind: 'dob' as const, dateOfBirth: '2024-01-01' } }],
+    rooms: [{ id: 'room1', travelerIds: ['adult1', 'child1'] }], tezFamilyConsent: true };
+  const previous = { draft: { ...draft, expectedRevision: 'rev1', value: { ...draft.value, profile } }, rooms: 1 };
+  const [updated] = await searchDialogue('теперь 7–12 ночей', previous, async (schema, _instruction, input) => {
+    assert.ok(!input.includes('2024-01-01'));
+    assert.ok(!input.includes('adult1'));
+    return schema.parse({ ...answer, destinationsChanged: false, intent: { ...answer.intent,
+      places: [{ country: 'ОАЭ', region: 'Фуджейра', area: null }] },
+      departureDates: unchanged, totalBudget: unchanged, party: unchanged, question: null });
+  }, now);
+  assert.deepEqual(updated.draft.value.profile.hard.destinationIds, ['FUJ']);
+  assert.deepEqual(updated.draft.value.profile.travelers, profile.travelers);
+  assert.deepEqual(updated.draft.value.profile.rooms, profile.rooms);
+  assert.equal(updated.draft.value.profile.tezFamilyConsent, true);
+  assert.equal(updated.draft.expectedRevision, 'rev1');
+  assert.deepEqual(updated.draft.value.profile.hard.nights, { min: 7, max: 12 });
+  await assert.rejects(() => searchDialogue('неверные даты', undefined, async (schema) => schema.parse({ ...answer,
+    departureDates: { changed: true, value: { from: '2027-01-31', to: '2027-01-11' } } }), now));
 });

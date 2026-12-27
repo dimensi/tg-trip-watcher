@@ -12,6 +12,8 @@ import { createSQLiteBotPorts } from './botPorts';
 import { createMatchingRuntime } from './matching';
 import { createMiniApp, verifyMiniAppData } from './miniApp';
 import { captureStage1InlineLinks, createStage1HostPorts } from './parsing';
+import { newProfile } from '../bot/ux/profile';
+import type { SearchAi, SearchDraftChoice } from './searchAi';
 
 const token = 'offline-fixture-token';
 const owner = 100;
@@ -139,6 +141,74 @@ test('Mini App HTTP assets and APIs enforce signed, bound owner, same-origin mut
   assert.equal((await send('/api/action',sign(owner),update)).status,200);
   const reopened = JSON.parse((await send('/api/home',sign(owner))).body).profiles[0];
   assert.deepEqual(reopened.profile.hard.departureDates,{from:'2027-02-20',to:'2027-03-15'});
+
+  // The AI transport is a deterministic local stub; the HTTP boundary owns the prior draft.
+  type Choice = SearchDraftChoice & {question?:string};
+  const aiCalls: {text:string; previous?:Choice}[] = [];
+  const ai = {
+    get:()=>[], skipped:()=>0,
+    async draft(text:string, previous?:Choice):Promise<Choice[]> {
+      aiCalls.push({text,previous:structuredClone(previous)});
+      const prior = previous ?? {draft:newProfile(),rooms:1};
+      return [{...prior,question:text === 'начинай искать' ? undefined : 'Когда летим?',
+        draft:{...prior.draft,value:{...prior.draft.value,profile:{...prior.draft.value.profile,
+          hard:{...prior.draft.value.profile.hard,nights:{min:7,max:7}}}}}}];
+    },
+  } as unknown as SearchAi;
+  let now = clock();
+  const aiApp = createMiniApp({url:origin,port:3000,menu:false},
+    {ports,token,clock:()=>now,bound:()=>true,monitoring:()=>true,costs:()=>'',searchAi:ai,
+      report:()=>''});
+  const aiSocket = join(dir,'ai.sock');
+  t.after(async()=>{await aiApp.close();});
+  await new Promise<void>((resolve,reject)=>aiApp.server.once('error',reject).listen(aiSocket,resolve));
+  const aiSend = (payload:unknown, user=owner) => new Promise<{status?:number;body:string}>((resolve,reject)=>{
+    const req = request({socketPath:aiSocket,path:'/api/action',method:'POST',headers:{
+      Authorization:'tma '+sign(user,now),'Content-Type':'application/json',Origin:origin,
+    }},response=>{
+      let body=''; response.setEncoding('utf8').on('data',chunk=>body+=chunk)
+        .on('end',()=>resolve({status:response.statusCode,body}));
+    });
+    req.on('error',reject).end(JSON.stringify(payload));
+  });
+  const turn = async (payload:unknown) => {
+    now += 5001;
+    const response = await aiSend(payload);
+    assert.equal(response.status,200,response.body);
+    return JSON.parse(response.body);
+  };
+  const first = await turn({kind:'draft',text:'Хочу поездку'});
+  assert.equal(first.choices[0].question,'Когда летим?');
+  assert.equal(aiCalls[0].previous,undefined);
+  assert.equal(JSON.parse((await send('/api/home',sign(owner))).body).profiles.length,1);
+  const continued = await turn({kind:'draft',text:'неважно',continuation:first.continuations[0],
+    choice:{draft:{value:{name:'подмена'}}}});
+  assert.deepEqual(JSON.parse(JSON.stringify(aiCalls[1].previous)),first.choices[0]);
+  assert.equal(aiCalls[1].text,'неважно');
+  assert.equal(continued.choices[0].draft.value.name,first.choices[0].draft.value.name);
+  assert.equal((await aiSend({kind:'draft',text:'ответ',continuation:continued.continuations[0]},owner+1)).status,401);
+
+  const editing = await turn({kind:'draft',id:'family',text:'измени бюджет'});
+  assert.equal(aiCalls[2].previous?.draft.expectedRevision,reopened.revision);
+  assert.deepEqual(aiCalls[2].previous?.draft.value.profile.travelers,reopened.profile.travelers);
+  assert.deepEqual(aiCalls[2].previous?.draft.value.profile.rooms,reopened.profile.rooms);
+  const complete = await turn({kind:'draft',text:'начинай искать',continuation:editing.continuations[0]});
+  assert.deepEqual(JSON.parse(JSON.stringify(aiCalls[3].previous)),editing.choices[0]);
+  assert.deepEqual(complete.choices[0].draft.value.profile.travelers,reopened.profile.travelers);
+  assert.deepEqual(complete.choices[0].draft.value.profile.rooms,reopened.profile.rooms);
+  assert.equal(JSON.parse((await send('/api/profile?id=family',sign(owner))).body).revision,reopened.revision);
+
+  // An abandoned dialogue does not write; a concurrent explicit save makes its revision stale.
+  const concurrent = {...update,expectedRevision:reopened.revision,requestId:randomUUID()};
+  assert.equal((await send('/api/action',sign(owner),concurrent)).status,200);
+  const current = JSON.parse((await send('/api/home',sign(owner))).body).profiles[0];
+  const stale = complete.choices[0].draft;
+  assert.equal((await send('/api/action',sign(owner),{kind:'save-profile',value:stale.value,
+    expectedRevision:stale.expectedRevision,requestId:randomUUID()})).status,409);
+  reopened.revision = current.revision;
+  now += 30 * 60_000 + 1;
+  assert.equal((await aiSend({kind:'draft',text:'ответ',continuation:continued.continuations[0]})).status,410);
+  assert.equal(aiCalls.length,4);
 
   const postedAt = new Date(clock()).toISOString();
   const listing = (destination: string, messageId: string) => captureStage1InlineLinks(dryRunManualPaste({

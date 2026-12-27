@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import type { ChatCompletion } from 'openai/resources/chat/completions';
+import { aiModel, aiReserve } from '../runtime/aiModel';
 
 const day = 86_400_000;
 const moscow = 3 * 3_600_000;
@@ -8,6 +9,10 @@ const date = (now: number) => new Date(now + moscow).toISOString().slice(0, 10);
 type Outcome = 'ok' | 'invalid' | 'failed';
 type Totals = { requests: number; unknown: number; failed: number; invalid: number; input: number;
   cached: number; output: number; nanos: number };
+type Kind = 'dialogue' | 'keywords' | 'relevance' | 'post';
+export class AiBudgetExceeded extends Error {
+  constructor() { super('OpenAI daily budget exhausted'); }
+}
 
 export function openOpenAiCosts(path: string, clock = Date.now) {
   const db = new Database(path, { timeout: 1000 });
@@ -18,37 +23,69 @@ export function openOpenAiCosts(path: string, clock = Date.now) {
       CREATE TABLE IF NOT EXISTS openai_attempts (id INTEGER PRIMARY KEY, started INTEGER NOT NULL,
         outcome TEXT NOT NULL, input INTEGER, cached INTEGER, output INTEGER, nanos INTEGER);
       CREATE INDEX IF NOT EXISTS openai_attempts_started ON openai_attempts(started);`);
+    db.transaction(() => {
+      const columns = new Set((db.pragma('table_info(openai_attempts)') as { name: string }[]).map(c => c.name));
+      for (const [name, definition] of [
+        ['kind', "TEXT NOT NULL DEFAULT 'post'"], ['model', "TEXT NOT NULL DEFAULT 'gpt-4o-mini'"],
+        ['reserve', 'INTEGER NOT NULL DEFAULT 0'], ['input_rate', 'INTEGER NOT NULL DEFAULT 150'],
+        ['cached_rate', 'INTEGER NOT NULL DEFAULT 75'], ['output_rate', 'INTEGER NOT NULL DEFAULT 600'],
+      ]) if (!columns.has(name)) db.exec(`ALTER TABLE openai_attempts ADD COLUMN ${name} ${definition}`);
+    }).immediate();
     db.prepare('INSERT OR IGNORE INTO openai_tracking VALUES (1,?)').run(clock());
   } catch (error) {
     db.close();
     throw error;
   }
   const started = db.prepare('SELECT started FROM openai_tracking WHERE id=1').pluck().get() as number;
-  const begin = db.prepare("INSERT INTO openai_attempts(started,outcome) VALUES (?,'pending')");
+  const configured = process.env.TRIP_OPENAI_DAILY_USD ?? '0.50';
+  const dollars = Number(configured);
+  if (!configured.trim() || !Number.isFinite(dollars) || dollars < 0 || !Number.isSafeInteger(Math.round(dollars * 1e9))) {
+    db.close();
+    throw new Error('Invalid TRIP_OPENAI_DAILY_USD');
+  }
+  const limit = Math.round(dollars * 1e9);
+  const insert = db.prepare("INSERT INTO openai_attempts(started,outcome,kind,model,reserve,input_rate,cached_rate,output_rate) VALUES (?,'pending',?,?,?,?,?,?)");
+  const spent = db.prepare('SELECT coalesce(sum(coalesce(nanos,reserve)),0) FROM openai_attempts WHERE started>=? AND started<?').pluck();
+  const begin = db.transaction((kind: Kind, reserve: number) => {
+    const now = clock(), start = dayStart(now);
+    if ((spent.get(start, start + day) as number) + reserve > limit) throw new AiBudgetExceeded();
+    return insert.run(now, kind, aiModel, reserve, aiReserve(1, 0), aiReserve(1, 0, 1), aiReserve(0, 1)).lastInsertRowid;
+  });
   const finish = db.prepare("UPDATE openai_attempts SET outcome=?,input=?,cached=?,output=?,nanos=? WHERE id=? AND outcome='pending'");
+  const rates = db.prepare('SELECT input_rate, cached_rate, output_rate FROM openai_attempts WHERE id=?');
   const aggregate = db.prepare(`SELECT count(*) requests, count(*)-count(nanos) unknown, count(CASE WHEN outcome='failed' THEN 1 END) failed,
     count(CASE WHEN outcome='invalid' THEN 1 END) invalid, coalesce(sum(input),0) input, coalesce(sum(cached),0) cached,
     coalesce(sum(output),0) output, coalesce(sum(nanos),0) nanos FROM openai_attempts WHERE started>=? AND started<?`);
+  const breakdown = db.prepare(`SELECT kind, model, count(*) requests, count(*)-count(nanos) unknown,
+    coalesce(sum(nanos),0) nanos FROM openai_attempts WHERE started>=? AND started<? GROUP BY kind,model ORDER BY kind,model`);
   function section(label: string, from: number, to: number) {
     if (to <= started) return label + ' — учёт ещё не вёлся.';
     const t = aggregate.get(from, to) as Totals;
     const coverage = from < started ? ' · неполный период с ' + date(started) : '';
     const cost = t.requests > 0 && t.requests === t.unknown ? 'оценка недоступна' : `≈ $${(t.nanos / 1e9).toFixed(6)}`;
+    const groups = breakdown.all(from, to) as { kind: string; model: string; requests: number; unknown: number; nanos: number }[];
     return `${label}${coverage} — ${cost}; запросов ${t.requests}; токены: вход ${t.input} (кэш ${t.cached}), выход ${t.output}.\n`
-      + `Ошибок ${t.failed}, некорректных ответов ${t.invalid}, без данных об использовании ${t.unknown}.`;
+      + `Ошибок ${t.failed}, некорректных ответов ${t.invalid}, без данных об использовании ${t.unknown}.`
+      + groups.map(g => `\n${g.kind} · ${g.model}: ${g.requests} запросов, ${g.requests === g.unknown
+        ? 'оценка недоступна' : `≈ $${(g.nanos / 1e9).toFixed(6)}`}, без данных ${g.unknown}.`).join('');
   }
-  const heading = 'OpenAI GPT-4o mini · оценка расходов в USD по данным API. Другие провайдеры не включены.';
+  const heading = 'OpenAI · оценка расходов в USD по данным API. Другие провайдеры не включены.';
   return {
     firstMorning: dayStart(started) + day + 9 * 3_600_000,
-    begin: () => begin.run(clock()).lastInsertRowid,
+    begin(kind: Kind = 'post', reserveNanos = aiReserve(16_000, 2000)) {
+      if (!Number.isSafeInteger(reserveNanos) || reserveNanos < 0) throw new Error('Invalid OpenAI reservation');
+      return begin.immediate(kind, reserveNanos);
+    },
     finish(id: number | bigint, outcome: Outcome, usage?: ChatCompletion['usage']) {
       const input = usage?.prompt_tokens, output = usage?.completion_tokens, cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
       if (input === undefined || output === undefined || ![input, output, cached].every(n => Number.isSafeInteger(n) && n >= 0) || cached > input) {
         finish.run(outcome, null, null, null, null, id);
         return;
       }
-      // USD per million tokens: input 0.15, cached input 0.075, output 0.60.
-      finish.run(outcome, input, cached, output, (input - cached) * 150 + cached * 75 + output * 600, id);
+      const rate = rates.get(id) as { input_rate: number; cached_rate: number; output_rate: number } | undefined;
+      if (!rate) return;
+      finish.run(outcome, input, cached, output,
+        (input - cached) * rate.input_rate + cached * rate.cached_rate + output * rate.output_rate, id);
     },
     summary(now = clock()) {
       const today = dayStart(now);

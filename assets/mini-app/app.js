@@ -58,7 +58,7 @@ async function api(path, action, signal) {
     message('Откройте приложение из личного чата с ботом заново.');
   }
   if (!response.ok) throw Object.assign(new Error(({400:'Проверьте введённые параметры.',401:'Откройте приложение из личного чата с ботом заново.',
-    409:'Данные изменились. Откройте список и повторите действие.',429:'Подождите несколько секунд и попробуйте снова.'})[response.status]
+    409:'Данные изменились. Откройте список и повторите действие.',410:'Диалог истёк. Откройте поиск заново.',429:'Подождите несколько секунд и попробуйте снова.'})[response.status]
     ?? 'Действие сейчас недоступно.'),{status:response.status});
   return response.json();
 }
@@ -133,7 +133,7 @@ function listSearches(onHome = false) {
   const resume = pendingDraft();
   content.replaceChildren(el('h2',{},'Мои поездки'),button('Создать поиск',chooseSearch,true));
   if (resume) content.append(row(button('Продолжить черновик',async () => {
-    if (resume.kind === 'description') return draftForm(resume.text);
+    if (resume.kind === 'description') return draftForm(resume.text, resume);
     if (resume.settings?.revision) {
       const id = generation;
       const live = await api('profile?id='+encodeURIComponent(resume.settings.profile.id));
@@ -154,6 +154,10 @@ function listSearches(onHome = false) {
     content.append(el('article',{class:'trip-card'},el('div',{class:'trip-title'},el('h3',{},saved.name),
       el('span',{class:'badge '+(saved.enabled ? 'good' : 'limited')},saved.enabled ? 'Включён' : 'Выключен')),
       display([saved.summary || 'Любые направления',saved.dates].filter(Boolean).join(' · ')),
+      profile.intent ? display([profile.intent.summary,
+        profile.intent.places.map(place=>[place.country,place.region,place.area].filter(Boolean).join(', ')).join('; '),
+        profile.intent.must.length ? 'Обязательно: ' + profile.intent.must.join('; ') : '',
+        profile.intent.prefer.length ? 'Желательно: ' + profile.intent.prefer.join('; ') : ''].filter(Boolean).join('\n')) : null,
       display(personCount(adults,profile.travelers.length-adults) + ' · ' + profile.rooms.length + ' ном.'),
       facts ? el('div',{class:'columns trip-stats'},
         el('div',{},el('span',{},'Найдено'),el('strong',{},String(facts.found)),el('span',{},'Требуют уточнения: '+facts.indicative)),
@@ -166,7 +170,8 @@ function listSearches(onHome = false) {
       tez.minimum ? el('div',{class:'tez-minimum'},el('strong',{},price(tez.minimum.amount,tez.minimum.currency)),
         display('Ориентир за двоих · заезд '+dayWords(tez.minimum.date)+'\n'+tez.minimum.terms)) : null,
       row(saved.enabled ? button('Предложения',() => { offerProfile=profile.id; offerView='best'; compareIds.clear(); return navigate('offers'); }) : null,
-        button('Изменить',() => editSearch(saved))),
+        button('Изменить',() => editSearch(saved)),
+        home.ai ? button('Уточнить словами',() => draftForm('',{profileId:profile.id})) : null),
       el('details',{class:'trip-more'},el('summary',{},'Ещё'),row(button(saved.enabled ? 'Выключить' : 'Включить',async () => {
         await save({...saved,enabled:!saved.enabled},saved.revision,crypto.randomUUID());
       }),home.ai ? button('Ключевые слова',() => keywords(saved)) : null, button('Удалить',async () => {
@@ -181,6 +186,7 @@ function listSearches(onHome = false) {
   if (onHome) content.append(summary());
 }
 function chooseSearch() {
+  if (home.ai) return draftForm();
   generation++;
   content.replaceChildren(block('Новый поиск',
     button('Пошагово',() => editSearch(),true),
@@ -247,7 +253,7 @@ function partyEditor(form, caption, previous, choice, trip, restored) {
 
   const covered = Boolean(previous?.travelers.length)
     && previous.travelers.every(person => previous.rooms.some(room => room.travelerIds.includes(person.id)));
-  let count = restored?.count ?? (previous?.rooms.length || choice?.rooms || Math.max(1, Math.ceil(people.adults.length / 2)));
+  let count = restored?.count ?? (choice?.rooms || previous?.rooms.length || Math.max(1, Math.ceil(people.adults.length / 2)));
   let noRooms = restored?.noRooms ?? (flightOnly(previous) && !previous.rooms.length);
   let manual = restored?.manual ?? (covered || Boolean(choice?.rooms));
   const placement = new Map();
@@ -259,7 +265,7 @@ function partyEditor(form, caption, previous, choice, trip, restored) {
     const room = restored.placement[index];
     if (room != null) placement.set(row,room);
   });
-  else if (covered) previous.rooms.forEach((room, index) => room.travelerIds.forEach(id => placement.set(rowOf(id), index + 1)));
+  else if (covered && count === previous.rooms.length) previous.rooms.forEach((room, index) => room.travelerIds.forEach(id => placement.set(rowOf(id), index + 1)));
   else if (!noRooms) assign();
 
   function removeLast(role) {
@@ -387,9 +393,14 @@ function editSearch(settings, choice, restored) {
   origins.body.prepend(originList);
   const destination = control(destinations.body,'Страна или город','destinations',hard.destinationIds?.map(placeName).join(', '),
     {placeholder:'Например, Таиланд или Пхукет'});
+  if (previous.intent) {
+    destination.readOnly = true;
+    destinations.body.append(display('Направление связано с описанием. Измените его через «Уточнить словами».'));
+  }
   const updateRoute = () => {
     origins.caption.textContent = [...selected].map(placeName).join(', ') || originAirports?.join(', ') || 'Любой город';
-    destinations.caption.textContent = destination.value.trim() || hard.destinationAirports?.join(', ') || 'Любое направление';
+    destinations.caption.textContent = previous.intent?.places.map(p=>[p.country,p.region,p.area].filter(Boolean).join(' · ')).join(' или ')
+      || destination.value.trim() || hard.destinationAirports?.join(', ') || 'Любое направление';
     route.textContent = origins.caption.textContent + ' → ' + destinations.caption.textContent;
   };
   const drawOrigins = () => {
@@ -474,9 +485,18 @@ function editSearch(settings, choice, restored) {
   form.addEventListener('input',editor);
   if (choice || restored) persistDraft(snapshot());
   form.append(button('К поездкам (сохранить черновик)',()=>{ editor(); return navigate('searches'); }));
-  content.replaceChildren(el('h2',{},settings?.name || 'Новый поиск'),
+  if (home.ai && (settings?.revision || choice?.continuation)) form.append(button('Уточнить словами',() => {
+    if (!confirm('Диалог начнётся с последней сохранённой версии диалога или поиска. Несохранённые ручные изменения не перейдут в него. Продолжить?')) return;
+    persistDraft(null);
+    draftForm('',{continuation:choice?.continuation,profileId:settings?.revision ? profileId : undefined});
+  }));
+  content.replaceChildren(...[el('h2',{},settings?.name || 'Новый поиск'),
+    previous.intent ? block('Описание',display([previous.intent.summary,
+      previous.intent.places.map(place=>[place.country,place.region,place.area].filter(Boolean).join(', ')).join('; '),
+      previous.intent.must.length ? 'Обязательно: ' + previous.intent.must.join('; ') : '',
+      previous.intent.prefer.length ? 'Желательно: ' + previous.intent.prefer.join('; ') : ''].filter(Boolean).join('\n'))) : null,
     choice?.draft.clarifications?.length ? block('Требуют уточнения',...choice.draft.clarifications.map(display)) : null,
-    form);
+    form].filter(Boolean));
   form.onsubmit = async event => {
     event.preventDefault();
     const fields = new FormData(form);
@@ -500,14 +520,14 @@ function editSearch(settings, choice, restored) {
           departureDates:value('from') || value('to') ? {from:value('from') || undefined,to:value('to') || undefined} : undefined,
           nights:range('minNights','maxNights',Number),
           totalBudget:value('budget') ? {amount:value('budget'),currency:value('currency').toUpperCase()} : undefined,
-          minHotelStars:value('stars') ? Number(value('stars')) : undefined,
+          minHotelStars:form.elements.stars.disabled ? hard.minHotelStars : value('stars') ? Number(value('stars')) : undefined,
           tripTypes:value('trip') ? [value('trip')] : (hard.tripTypes?.length > 1 ? hard.tripTypes : undefined) },
-        preferred:{...preferred,maxFlightStops:trip.value === 'hotel' ? undefined : fields.has('direct') ? 0
+        preferred:{...preferred,maxFlightStops:trip.value === 'hotel' ? preferred.maxFlightStops : fields.has('direct') ? 0
           : (preferred.maxFlightStops === 0 ? undefined : preferred.maxFlightStops)},
         notifications:{...notifications,timeZone:zone,mode:mode === 'digest' ? {kind:mode,localTime:value('time')} : {kind:mode}},
         tezFamilyConsent:fields.has('tezConsent'),
         showPotentialOffers:fields.has('potential') ? true : previous.showPotentialOffers === undefined ? undefined : false };
-      for (const criteria of [profile.hard,profile.preferred]) {
+      for (const criteria of trip.value !== (hard.tripTypes?.length === 1 ? hard.tripTypes[0] : '') ? [profile.hard,profile.preferred] : []) {
         if (trip.value === 'flight') for (const key of ['hotelIds','minHotelStars','mealPlanIds','transferIncluded','nights']) delete criteria[key];
         if (trip.value === 'hotel') for (const key of ['maxFlightStops','minCheckedBags','transferIncluded','originIds','originAirports']) delete criteria[key];
       }
@@ -533,31 +553,42 @@ function editSearch(settings, choice, restored) {
     finally { submit.disabled = false; }
   };
 }
-function draftForm(previous = '') {
+function draftForm(previous = '', state = {}) {
   const pending = pendingDraft();
   if (pending?.kind === 'editor' && !confirm('Заменить несохранённый черновик?')) return;
   const id = ++generation;
   const text = el('textarea',{maxlength:1500,placeholder:'Например: две недели в Таиланде в марте, из Москвы, двое взрослых и ребёнок 7 лет'});
-  text.value = previous || (pending?.kind === 'description' ? pending.text : '');
-  text.oninput = () => persistDraft({kind:'description',text:text.value});
+  text.value = previous || '';
+  const snapshot = () => ({kind:'description',text:text.value,continuation:state.continuation,profileId:state.profileId,question:state.question});
+  text.oninput = () => persistDraft(snapshot());
   content.replaceChildren(block('Новый поиск',
-    display('Опишите поездку своими словами. Перед запуском можно поправить детали.'),
+    display(state.question || (state.profileId || state.continuation ? 'Что изменить в поиске?' : 'Опишите поездку своими словами. Перед запуском можно поправить детали.')),
     el('label',{},'Описание поездки',text),
     button('Подготовить черновик',async () => {
       let result;
-      try { result = await api('action',{kind:'draft',text:text.value.trim()}); }
+      try { result = await api('action',{kind:'draft',text:text.value.trim(),id:state.profileId,continuation:state.continuation}); }
       catch (error) { if (id === generation) throw error; return; }
       if (id !== generation) return;
-      const { choices } = result;
+      const { choices, continuations } = result;
       if (!choices.length) return message('Параметры не распознаны. Опишите поездку другими словами или заполните поиск пошагово.');
-      if (choices.length === 1) return editSearch(choices[0].draft.value,choices[0]);
-      content.replaceChildren(block('Кто едет?',...choices.map(choice=>{
+      const next = (choice, index) => {
+        const continuation = continuations?.[index];
+        if (choice.question) {
+          const nextState = {continuation,question:choice.question};
+          persistDraft({kind:'description',text:'',...nextState});
+          return draftForm('',nextState);
+        }
+        const settings = {...choice.draft.value,revision:choice.draft.expectedRevision ?? undefined};
+        return editSearch(settings,{...choice,continuation});
+      };
+      if (choices.length === 1) return next(choices[0],0);
+      content.replaceChildren(block('Кто едет?',...choices.map((choice,index)=>{
         const { adults, children } = choice.draft.pendingParty;
         return button(adults + ' ' + plural(adults,['взрослый','взрослых','взрослых'])
           + (children ? ', ' + children + ' ' + plural(children,['ребёнок','ребёнка','детей']) : '')
-          + ' · ' + choice.rooms + ' ' + plural(choice.rooms,['номер','номера','номеров']),()=>editSearch(choice.draft.value,choice));
+          + ' · ' + choice.rooms + ' ' + plural(choice.rooms,['номер','номера','номеров']),()=>next(choice,index));
       })));
-    },true)));
+    },true),button('Пошагово',() => { persistDraft(null); editSearch(); })));
 }
 function keywords(saved) {
   generation++;

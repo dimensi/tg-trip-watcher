@@ -50,8 +50,22 @@ const timeZone = id.refine((value) => {
   }
 });
 
+// A route can cover a whole island; the requested place of stay may be one beach.
+// Each place is an alternative, not a list of independent keyword matches.
+const place = z.string().trim().min(1).max(100);
+const wishes = z.array(z.string().trim().min(1).max(180)).max(12);
+export const SearchIntentSchema = z.strictObject({
+  summary: z.string().trim().min(1).max(500),
+  places: z.array(z.strictObject({ country: place, region: place.nullable(), area: place.nullable() })).max(8),
+  must: wishes,
+  prefer: wishes,
+  keywords: z.array(place).min(1).max(80),
+});
+export type SearchIntent = z.infer<typeof SearchIntentSchema>;
+
 export const SearchProfileSchema = z.strictObject({
   id,
+  intent: SearchIntentSchema.optional(),
   hard: criteria,
   preferred: criteria,
   travelers: z.array(traveler).min(1),

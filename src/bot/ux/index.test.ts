@@ -6,6 +6,8 @@ import registerBotUx, {
   parseBotUxCallbackData,
   type BotUxMutation, type BotUxPorts, type BotUxSource, type OfferCard, type SavedProfile,
 } from './index';
+import { newProfile } from './profile';
+import type { SearchAi, SearchDraftChoice } from '../../runtime/searchAi';
 
 const owner: User = { id: 713840101, first_name: 'Owner', is_bot: false };
 const botUser = {
@@ -214,4 +216,70 @@ test('natural search saves only resolved route, flight and duration criteria aft
   assert.equal(value.kind, 'save-profile');
   assert.deepEqual(value.value.profile.hard, { destinationIds: ['TH'], nights: { min: 7, max: 7 }, originIds: ['LED'] });
   assert.deepEqual(value.value.profile.preferred, {});
+
+  const base = newProfile();
+  const party = [
+    { id:'adult', role:'adult' as const, age:{kind:'unknown' as const} },
+    { id:'child', role:'child' as const, age:{kind:'dob' as const,dateOfBirth:'2020-03-01'} },
+  ];
+  const rooms = [{id:'room',travelerIds:['adult','child']}];
+  const initial = { ...base, value:{ ...base.value, name:'Семейный поиск', profile:{
+    ...base.value.profile, travelers:party, rooms, tezFamilyConsent:true,
+  } } };
+  type Choice = SearchDraftChoice & { question?: string };
+  const turns: { text:string; previous?:Choice }[] = [];
+  const ai = {
+    async draft(input:string, previous?:Choice): Promise<Choice[]> {
+      turns.push({text:input,previous:structuredClone(previous)});
+      if (!previous) return [{draft:initial,rooms:1,question:'Когда летим?'}];
+      if (input === 'поменяй бюджет') return [{...previous,question:'Какой бюджет?'}];
+      return [{...previous,question:undefined,draft:{...previous.draft,value:{...previous.draft.value,
+        profile:{...previous.draft.value.profile,hard:{...previous.draft.value.profile.hard,nights:{min:7,max:7}}}}}}];
+    },
+  } as unknown as SearchAi;
+  const dialogue = setup(undefined,{searchAi:ai,monitoring:()=>true,costs:()=>''});
+  await dialogue.message('/reisen');
+  await dialogue.click('Создать поиск');
+  await dialogue.message('Семейная поездка');
+  assert.match(dialogue.latest().payload.text,/Когда летим/u);
+  assert.equal(dialogue.mutations.length,0);
+  await dialogue.message('неважно');
+  assert.equal(turns[1].text,'неважно');
+  assert.deepEqual(turns[1].previous?.draft,initial);
+  assert.equal(dialogue.mutations.length,0);
+  assert.match(dialogue.latest().payload.text,/Семейный поиск/u);
+  const staleStart = dialogue.button('Начать поиск');
+  await dialogue.click('Уточнить словами');
+  await dialogue.message('поменяй бюджет');
+  assert.match(dialogue.latest().payload.text,/Какой бюджет/u);
+  assert.deepEqual(turns[2].previous?.draft.value.profile.travelers,party);
+  await dialogue.message('отмена');
+  assert.equal(dialogue.mutations.length,0);
+  await dialogue.callback(staleStart);
+  assert.equal(dialogue.mutations.length,0);
+  await dialogue.click('Начать поиск');
+  assert.equal(dialogue.mutations.length,1);
+  const created = dialogue.mutations[0].value;
+  assert.equal(created.kind,'save-profile');
+  assert.deepEqual(created.value.profile.travelers,party);
+  assert.deepEqual(created.value.profile.rooms,rooms);
+  assert.equal(created.value.profile.tezFamilyConsent,true);
+  await dialogue.click('К поискам');
+  await dialogue.click('● Семейный поиск');
+  await dialogue.click('Уточнить словами');
+  await dialogue.message('поменяй бюджет');
+  assert.equal(turns[3].previous?.draft.expectedRevision,dialogue.mutations[0].requestId);
+  assert.deepEqual(turns[3].previous?.draft.value.profile.rooms,rooms);
+  await dialogue.message('начинай искать');
+  assert.equal(turns[4].text,'начинай искать');
+  assert.deepEqual(turns[4].previous?.draft.value.profile.travelers,party);
+  assert.equal(dialogue.mutations.length,1);
+  await dialogue.click('Сохранить поиск');
+  assert.equal(dialogue.mutations.length,2);
+  const edited = dialogue.mutations[1].value;
+  assert.equal(edited.kind,'save-profile');
+  assert.equal(edited.expectedRevision,dialogue.mutations[0].requestId);
+  assert.deepEqual(edited.value.profile.travelers,party);
+  assert.deepEqual(edited.value.profile.rooms,rooms);
+  assert.equal(edited.value.profile.tezFamilyConsent,true);
 });

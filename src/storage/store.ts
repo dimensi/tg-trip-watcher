@@ -443,8 +443,8 @@ export class TravelStore {
 
   public parkJob(claim: JobFence): boolean {
     return this.write((now) => {
-      const job = this.leased(claim, now, 'parse');
-      return Boolean(job && this.run(`UPDATE jobs SET state=?,reason='budget',charged=charged-1,
+      const job = this.leased(claim, now);
+      return Boolean(job && (job.kind === 'parse' || job.kind === 'evaluate') && this.run(`UPDATE jobs SET state=?,reason='budget',charged=charged-1,
         token=NULL,expires=NULL WHERE id=?`, this.retiredTextJob(job) ? 'obsolete' : 'parked', job.id));
     });
   }
@@ -722,12 +722,13 @@ export class TravelStore {
         'SELECT result_order,parser FROM projections WHERE revision=?', work.revisionKey);
       const structured = this.structuredAuthority(work.revisionKey);
       const text = this.activeTextParser();
-      // A v2 result already paid for before the upgrade may still be waiting for projection.
-      const pendingV2 = (!projection || projection.result_order < commit.commit_order)
-        && text === 'openai-whole-post-v3' && work.parserVersion === 'openai-whole-post-v2'
+      // Already-paid results may still be awaiting projection across a release.
+      const pendingPrevious = (!projection || projection.result_order < commit.commit_order)
+        && (text === 'openai-whole-post-v3' && work.parserVersion === 'openai-whole-post-v2'
+          || text === 'openai-whole-post-v4' && ['openai-whole-post-v2', 'openai-whole-post-v3'].includes(work.parserVersion))
         && !this.getParseResult(work.revisionKey, text) && !this.getParseResult(work.revisionKey, keywordLocalVersion(text));
       const eligible = structured ? structured === work.parserVersion : !text || text === work.parserVersion
-        || pendingV2 || work.parserVersion === keywordLocalVersion(text) && !this.getParseResult(work.revisionKey, text);
+        || pendingPrevious || work.parserVersion === keywordLocalVersion(text) && !this.getParseResult(work.revisionKey, text);
       const replace = !projection || (structured || text
         ? projection.parser !== work.parserVersion : projection.result_order < commit.commit_order);
       const activeHead = head?.revision === work.revisionKey && eligible && replace;

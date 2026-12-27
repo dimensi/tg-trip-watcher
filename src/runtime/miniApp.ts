@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -7,10 +7,10 @@ import { SearchProfileSchema } from '../domain/profile';
 import { families, filters, initialReport, reportText, type ReportSelection } from '../reports/projection';
 import type { ReportView } from '../reports/render';
 import { searchSummary, type BotUxActor, type BotUxPorts, type OfferView } from '../bot/ux';
-import { dateWindow, newProfile, searchPlaces } from '../bot/ux/profile';
+import { dateWindow, editProfile, newProfile, searchPlaces } from '../bot/ux/profile';
 import { summarizeTez } from '../bot/ux/sourceSummary';
 import type { MiniAppConfig } from './miniAppConfig';
-import { destinationsOf, type SearchAi } from './searchAi';
+import { destinationsOf, type SearchAi, type SearchDraftChoice } from './searchAi';
 
 export type { MiniAppConfig } from './miniAppConfig';
 
@@ -46,7 +46,8 @@ const input = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('offer-disposition'), disposition: z.enum(['favorite', 'unfavorite', 'dismiss', 'restore']),
     id: z.string().max(1024), requestId: z.uuid() }),
   z.object({ kind: z.literal('compare'), ids: z.array(z.string().max(1024)).min(2).max(4) }),
-  z.object({ kind: z.literal('draft'), text: z.string().trim().min(1).max(1500) }),
+  z.object({ kind: z.literal('draft'), text: z.string().trim().min(1).max(1500),
+    id: z.string().min(1).max(100).optional(), continuation: z.uuid().optional() }),
   z.object({ kind: z.literal('keywords'), id: z.string().max(100), words: z.array(z.string().max(100)).max(80).optional() }),
 ]);
 
@@ -76,6 +77,7 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
   let closed = false;
   let busy = false;
   let lastAi = -Infinity;
+  const conversations = new Map<string, { owner: number; expires: number; choice: SearchDraftChoice }>();
   const requests = new Set<Promise<void>>();
   function actor(req: IncomingMessage): BotUxActor | undefined {
     const owner = ports.authorization.ownerUserId();
@@ -130,7 +132,7 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
         dates: saved.profile.hard.departureDates && dateWindow(saved.profile.hard.departureDates),
         facts: ports.profiles.facts?.(owner,saved.profile.id),
         sourceResults, tez: summarizeTez(sourceResults),
-        keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile)) ?? [] };
+        keywords: searchAi?.get(String(owner.ownerUserId),saved.profile.id,destinationsOf(saved.profile),saved.profile.intent?.keywords) ?? [] };
       }),
       sources, best, favorites, ai: !!searchAi, places, searchDefaults: newProfile().value });
     }
@@ -178,8 +180,26 @@ export function createMiniApp<P>(config: MiniAppConfig, deps: {
     lastAi = clock();
     try {
       if (action.kind === 'draft') {
-        const choices = await searchAi.draft(action.text);
-        return json(res,200,{choices});
+        const now = clock();
+        for (const [key, value] of conversations) if (value.expires <= now) conversations.delete(key);
+        let previous: SearchDraftChoice | undefined;
+        if (action.continuation) {
+          const conversation = conversations.get(action.continuation);
+          if (!conversation || conversation.owner !== owner.ownerUserId) return json(res,410,{});
+          previous = conversation.choice;
+        } else if (action.id) {
+          const profile = await ports.profiles.get(owner,action.id);
+          if (!profile) return json(res,404,{});
+          previous = { draft: editProfile(profile,false), rooms: profile.profile.rooms.length || 1 };
+        }
+        const choices = await searchAi.draft(action.text,previous);
+        const continuations = choices.map(choice => {
+          while (conversations.size >= 100) conversations.delete(conversations.keys().next().value!);
+          const key = randomUUID();
+          conversations.set(key,{owner:owner.ownerUserId,expires:now + 30 * 60_000,choice});
+          return key;
+        });
+        return json(res,200,{choices,continuations});
       }
       const words = await searchAi.generate(destinations,true);
       return json(res,200,{words});

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { openSearchAi } from './runtime/searchAi';
+import { configureAiModel } from './runtime/aiModel';
 import { readMiniAppConfig } from "./runtime/miniAppConfig";
 import { openOpenAiCosts } from './reports/openAiCosts';
 import { loadRuntimeEnv } from './config';
@@ -17,6 +18,7 @@ import type { RawSourceMessage } from './domain';
 
 async function main() {
   loadRuntimeEnv();
+  configureAiModel();
   const sources = readProductionSources(process.env);
   let lookup: ApprovedTelegramPostLookup | undefined;
   const publicPosts = publicPostPolicy(process.env.TRIP_PUBLIC_TELEGRAM_REVISIONS, target => lookup?.(target));

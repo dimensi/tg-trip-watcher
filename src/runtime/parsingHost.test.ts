@@ -396,6 +396,7 @@ test('ineligible or entity-owned URL text cannot supply a fare in the Telegram h
 
 test('whole-post primary retries durably and delivers an unscaled Pattaya per-person quote through the host', async t => {
   const { wholePostParser, WHOLE_POST_VERSION } = await import('./wholePost');
+  const { aiModel } = await import('./aiModel');
   const { openSearchAi } = await import('./searchAi');
   const { readProductionPricing } = await import('./productionPricing');
   const { newProfile } = await import('../bot/ux/profile');
@@ -420,11 +421,32 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     throw new Error('Approved posts must use the whole-post model');
   } }, () => true, async request => {
     assert.equal(request.store, false);
-    assert.equal(request.model, 'gpt-4o-mini');
+    assert.equal(request.model, aiModel);
     assert.equal(request.response_format?.type, 'json_schema');
     assert.doesNotMatch(JSON.stringify(request.messages), /https:\/\//u);
     if (++attempts === 1) throw new Error('Synthetic provider failure');
     const input = JSON.stringify(request.messages[1]);
+    if (input.includes('Шарджа')) {
+      const fact = <T,>(line: string, excerpt: string, value: T) => ({ line, excerpt, value });
+      return response([{
+        first: 'T1', last: 'T3', tripType: 'package', origin: null,
+        destination: fact('T1', 'ОАЭ (Шарджа)', 'ОАЭ (Шарджа)'),
+        start: fact('T2', 'январе', '2027-01-01'), end: null,
+        nights: fact('T2', 'неделю', 7),
+        price: { line: 'T3', excerpt: 'от 33300₽ на чел.', kind: 'from', amount: '33300', maximum: null,
+          currency: 'RUB', basis: 'person' }, link: null,
+        hotelName: fact('T1', 'Ocean View', 'Ocean View'), stayArea: fact('T1', 'Шарджа', 'Шарджа'),
+        stayCountry: fact('T1', 'ОАЭ', 'ОАЭ'), stayRegion: null,
+        departureMonth: fact('T2', 'январе', '2027-01'),
+      }, {
+        first: 'T4', last: 'T5', tripType: 'package', origin: null,
+        destination: fact('T4', 'Неизвестныйкурорт', 'Неизвестныйкурорт'),
+        start: fact('T2', '15.01.2027', '2027-01-15'), end: null, nights: null,
+        price: { line: 'T3', excerpt: 'от 33300₽ на чел.', kind: 'from', amount: '33300', maximum: null,
+          currency: 'RUB', basis: 'person' }, link: null,
+        stayArea: fact('T5', 'аэропорт Шарджа', 'Шарджа'),
+      }]);
+    }
     if (input.includes('Пляжный')) {
       const header = input.includes('Общие условия');
       const line = (n: number) => 'T' + (n + Number(header));
@@ -503,6 +525,27 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   assert.match(f.sends[0].text, /с человека/u);
   assert.equal(fallbackCalls, 0);
   assert.equal(attempts, 2);
+  f.live(telegram(38, 'ОАЭ (Шарджа), отель Ocean View\nВылет в январе на неделю, вариант 15.01.2027\nот 33300₽ на чел.\nНеизвестныйкурорт\nТрансфер в аэропорт Шарджа'));
+  await until(() => f.results().some(result => result.revision.post.messageId === '38'));
+  const sharjah = f.results().find(result => result.revision.post.messageId === '38')!.candidates;
+  assert.equal(sharjah.length, 2);
+  assert.equal(sharjah[0].terms.destinationId, 'Шарджа');
+  assert.equal(sharjah[0].terms.hotelName, 'Ocean View');
+  assert.equal(sharjah[0].terms.stayArea, 'Шарджа');
+  assert.equal(sharjah[0].terms.stayCountry, 'ОАЭ');
+  assert.equal(sharjah[0].terms.departureMonth, '2027-01');
+  assert.equal(sharjah[0].terms.departureDate, undefined);
+  assert.equal(sharjah[0].terms.nights, 7);
+  assert.deepEqual(sharjah[0].terms.quote?.original, { kind: 'from', minimum: { amount: '33300', currency: 'RUB' } });
+  assert.equal(sharjah[0].terms.quote?.basis.kind, 'person');
+  await until(() => f.rows("SELECT id FROM versions WHERE json_extract(offer,'$.terms.departureMonth')='2027-01' AND json_extract(offer,'$.terms.destinationId')='Шарджа'").length === 1);
+  assert.equal(sharjah[1].terms.destinationId, 'Неизвестныйкурорт');
+  assert.equal(sharjah[1].terms.quote, undefined);
+  assert.equal(sharjah[1].terms.departureDate, undefined);
+  assert.equal(sharjah[1].terms.stayArea, undefined);
+  for (const field of ['destinationId', 'hotelName', 'stayArea', 'stayCountry', 'departureMonth'] as const) {
+    assert.ok(sharjah[0].evidence[field]?.locators.length);
+  }
   const phuket = [
     ['Пхукет, 12 ночей\nВылет из: #Москва\nДаты: 19.12.26 - 31.12.26\nЦена: 69800P', 'MOW', '2026-12-19', '69800', 'unknown'],
     ['Азия для Петербурга на прямых рейсах:\n11 ночей на Пхукете за 66400 рублей с человека!\n'
@@ -526,7 +569,7 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
       assert.equal(terms.quote?.basis.kind, basis);
     }
   }
-  assert.equal(attempts, 4);
+  assert.equal(attempts, 5);
   skipLocal = false;
   const db = f.openStore();
   try {
@@ -534,10 +577,10 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     assert.equal(db.replayKeywordSkipped(msg => msg.revision.post.messageId === '51'), 1);
     assert.equal(db.replayKeywordSkipped(msg => msg.revision.post.messageId === '51'), 0);
     await until(() => f.results().filter(result => result.revision.post.messageId === '51').length === 2);
-    await until(() => f.rows('SELECT parser FROM projections WHERE parser=?', WHOLE_POST_VERSION).length === 4);
+    await until(() => f.rows('SELECT parser FROM projections WHERE parser=?', WHOLE_POST_VERSION).length === 5);
     assert.equal(db.replayKeywordSkipped(msg => msg.revision.post.messageId === '51'), 0);
   } finally { db.close(); }
-  assert.equal(attempts, 5);
+  assert.equal(attempts, 6);
 
   const hard = { originIds: ['LED'], destinationIds: ['TH'], nights: { min: 14, max: 14 },
     maxFlightStops: 0, minCheckedBags: 1, minHotelStars: 5, totalBudget: { amount: '350000', currency: 'RUB' } };

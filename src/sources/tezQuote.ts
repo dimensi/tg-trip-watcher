@@ -7,6 +7,9 @@ export interface TezQuote {
   tour: string;
   name: string;
   resort?: string;
+  stayCountry?: string;
+  stayRegion?: string;
+  stayArea?: string;
   origin?: string;
   stars?: number;
   meal?: string;
@@ -62,6 +65,9 @@ export function tezQuote({ terms }: AttributedCandidate['candidate'], facts: Rec
     : typeof facts['tour.regionName'] === 'string' ? facts['tour.regionName'] : undefined;
   return { hotel: propertyId, tour, name: typeof name === 'string' ? name : `Отель TEZ №${propertyId.slice(4)}`,
     resort, origin: originId === 'LED' ? 'Санкт-Петербург' : originId === 'MOW' ? 'Москва' : undefined,
+    stayCountry: typeof facts['stay.country'] === 'string' ? facts['stay.country'] : undefined,
+    stayRegion: typeof facts['stay.region'] === 'string' ? facts['stay.region'] : undefined,
+    stayArea: typeof facts['stay.area'] === 'string' ? facts['stay.area'] : undefined,
     stars: hotelStars, meal: typeof facts['meal.name'] === 'string' ? facts['meal.name'] : undefined,
     room: typeof facts['room.name'] === 'string' ? facts['room.name'] : undefined,
     url, checkIn: checkInDate, nights,

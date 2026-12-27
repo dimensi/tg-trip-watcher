@@ -15,14 +15,26 @@ usernames without `@`. Each source needs a matching active channel lease.
 With the flag unset or at `0`, the existing parser remains active. Other channels
 continue using the configured parser. When there are no enabled searches, approved
 Telegram channels still ingest and parse locally without paid whole-post requests.
-Manual previews and the parse CLI remain available. TEZ structured imports and the CBR
-FX source retain their existing behavior.
+Manual previews and the parse CLI remain available. AI searches require explicit
+evidence of the requested stay area. TEZ checks the provider's hotel location
+before selecting prices; unverified districts or unsupported mandatory wishes
+cannot qualify. Older searches retain their existing structured criteria.
 
-The parser submits one publication to `gpt-4o-mini` with URLs replaced by local
+The parser submits one publication to `gpt-6-luna` with URLs replaced by local
 IDs. It disables request storage and SDK retries. The durable queue handles
 retries. Local validation ties fields and booking links to their sources and
 preserves the advertised pricing unit. Family totals require applicable pricing
 evidence, and child pricing appears only when the source supports it.
+
+With AI enabled, Telegram and Mini App send search descriptions and previous
+criteria (not stored traveler records) to the model. Each turn proposes a draft;
+only confirmation saves it. Approved channel posts are filtered locally against
+literal keywords. The evaluation worker checks each surviving variant against
+mandatory and preferred wishes, using only the masked variant and route evidence.
+Decisions are cached by source revision, variant, criteria, prompt and model.
+Without evidence these searches fail closed. Changing only notification settings
+reuses cached decisions. `TRIP_OPENAI_MODEL` selects the priced model; the default
+is `gpt-6-luna`. Jobs parked by the OpenAI cap resume on the next Moscow day.
 
 ## Verification and limitations
 
@@ -43,7 +55,17 @@ See [deployment.md](deployment.md) for SHA-only publication and startup checks.
 private summary is due at 09:00 Moscow time and covers the previous calendar
 day. It uses the local SQLite ledger and makes no OpenAI request. An attempt
 without confirmed token usage stays visible separately and does not contribute
-a guessed cost. Amounts are estimates based on standard GPT-4o mini rates.
+a guessed cost to reports. Reports break down operations and models, using the
+standard model rates recorded at the time of each attempt; historical entries
+retain their original GPT-4o mini pricing.
 Other providers and requests made before accounting began are outside this report.
+
+`TRIP_OPENAI_DAILY_USD` sets the shared Moscow-calendar-day budget (default
+`0.50`). Each request atomically reserves its estimated maximum before calling
+OpenAI. Confirmed usage replaces the reservation; missing usage, including a
+failed or interrupted request, retains it for that day. Reservations survive
+restarts, and a new Moscow day starts a fresh budget. This is a local safeguard,
+not a provider billing limit: other clients and usage before tracking are not
+included, and estimates depend on the request and published rates.
 
 [OpenAI pricing](https://developers.openai.com/api/docs/pricing)

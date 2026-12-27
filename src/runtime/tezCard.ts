@@ -34,6 +34,34 @@ async function read(request: typeof fetch, url: string, signal: AbortSignal, max
   }
 }
 
+/** A deliberately narrow interpretation of the hotel's own location field. */
+export function createTezHotelAreas(request = globalThis.fetch) {
+  const cache = new Map<string, { expires: number; area?: string }>();
+  return async (hotel: string, signal: AbortSignal, admit: () => Promise<boolean>): Promise<string | undefined> => {
+    const id = /^tez:([1-9]\d*)$/u.exec(hotel)?.[1];
+    if (!id || signal.aborted) return;
+    const saved = cache.get(id);
+    if (saved && saved.expires > Date.now()) return saved.area;
+    if (!await admit() || signal.aborted) return;
+    let area: string | undefined;
+    try {
+      const page = await read(request, `${pageOrigin}/hotel.html?id=${id}`,
+        AbortSignal.any([signal, AbortSignal.timeout(5_000)]), 768 * 1024, /^text\/html\b/i);
+      const html = page?.toString('utf8');
+      if (html && /\bHOTEL_ID\s*=\s*(\d+)\s*,/u.exec(html)?.[1] === id) {
+        area = /<p>\s*<b>\s*Расположение:\s*<\/b>\s*<br\s*\/?>\s*в районе\s+([\p{L}][\p{L}\p{M}\s-]{0,49}?)(?=\s*[,.;<])/iu.exec(html)?.[1]?.trim();
+      }
+    } catch {
+      // Unavailable or unparseable pages never establish a location.
+    }
+    if (signal.aborted) return;
+    cache.delete(id);
+    if (cache.size >= 128) cache.delete(cache.keys().next().value!);
+    cache.set(id, { area, expires: Date.now() + (area ? 3_600_000 : 300_000) });
+    return area;
+  };
+}
+
 export function createTezHotelPhotos(request = globalThis.fetch) {
   const cache = new Map<string, { expires: number; image?: Buffer }>();
   return async (hotel: string, signal: AbortSignal) => {

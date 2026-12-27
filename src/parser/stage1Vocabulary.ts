@@ -29,6 +29,7 @@ const cities: Record<string, string> = {
   HKT: 'пхукет|пхукета|пхукете|phuket',
   KBV: 'краби|krabi', USM: 'самуи|ко самуи|koh samui|ko samui', PYX: 'паттайя|паттайю|паттайе|pattaya',
   BKK: 'бангкок|бангкока|бангкоке|bangkok', DXB: 'дубай|дубая|дубае|dubai',
+  FUJ: 'фуджейра|фуджейру|фуджейре|фуджейры|фуджера|фуджеру|фуджере|фуджеры|фуджайра|фуджайру|фуджайре|фуджайры|fujairah',
   AUH: 'абу-даби|abu dhabi', CAI: 'каир|каира|cairo',
   SSH: 'шарм-эль-шейх|шарм-эль-шейхе|шарм-эль-шейха|sharm el sheikh',
   HRG: 'хургада|хургады|хургаде|хургаду|hurghada',
@@ -41,7 +42,7 @@ const airports: Record<string, string> = {
   SVO: 'MOW', VKO: 'MOW', DME: 'MOW', ZIA: 'MOW', LED: 'LED', KZN: 'KZN',
   SVX: 'SVX', KUF: 'KUF', OVB: 'OVB', VVO: 'VVO', AER: 'AER',
   IST: 'IST', SAW: 'IST', AYT: 'AYT', HKT: 'HKT', KBV: 'KBV', USM: 'USM', BKK: 'BKK', DMK: 'BKK',
-  DXB: 'DXB', DWC: 'DXB', AUH: 'AUH', CAI: 'CAI', SSH: 'SSH', HRG: 'HRG',
+  DXB: 'DXB', DWC: 'DXB', AUH: 'AUH', FUJ: 'FUJ', CAI: 'CAI', SSH: 'SSH', HRG: 'HRG',
   TBS: 'TBS', EVN: 'EVN', PEK: 'BJS', PKX: 'BJS', SYX: 'SYX',
   LHR: 'LON', LGW: 'LON', CDG: 'PAR', ORY: 'PAR',
 };
@@ -68,7 +69,7 @@ export function normalizeStage1Geo(raw: string, context: 'place' | 'route' = 'pl
 // Only mappings for resolved cities in this parser's finite vocabulary.
 const cityCountries: Readonly<Record<string, string>> = {
   MOW: 'RU', LED: 'RU', KZN: 'RU', SVX: 'RU', KUF: 'RU', OVB: 'RU', VVO: 'RU', AER: 'RU',
-  IST: 'TR', AYT: 'TR', HKT: 'TH', KBV: 'TH', USM: 'TH', PYX: 'TH', BKK: 'TH', DXB: 'AE', AUH: 'AE',
+  IST: 'TR', AYT: 'TR', HKT: 'TH', KBV: 'TH', USM: 'TH', PYX: 'TH', BKK: 'TH', DXB: 'AE', AUH: 'AE', FUJ: 'AE',
   CAI: 'EG', SSH: 'EG', HRG: 'EG', TBS: 'GE', EVN: 'AM', BJS: 'CN', SYX: 'CN',
   LON: 'GB', PAR: 'FR', IKT: 'RU', MRV: 'RU', GOJ: 'RU', SHA: 'CN', ZNZ: 'TZ',
 };

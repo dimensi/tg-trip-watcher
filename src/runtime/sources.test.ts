@@ -29,6 +29,8 @@ import { matchingRate } from './matching';
 import type { MatchingDependencies } from './matching';
 import { createTravelHostWithSources, type TravelSourcesOptions } from './sources';
 import { tezFamilyScope, tezParserVersion, tezQueries } from './sourcesTez';
+import { tezIntentFits } from './tezIntent';
+import { createTezHotelAreas } from './tezCard';
 
 const actor = { ownerUserId: 101, chatId: 101 };
 const filters = { currency: 8390, priceMin: 0, priceMax: 500_000, hotelClassId: 2569, rAndBId: 2424 } as const;
@@ -164,6 +166,35 @@ function fixture(t: TestContext, pricingFor?: MatchingDependencies['pricingFor']
 }
 
 test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores across retries and restart', async t => {
+  let lookups = 0;
+  const areaLookup = createTezHotelAreas(async url => {
+    lookups++;
+    const id = new URL(String(url)).searchParams.get('id');
+    const location = id === '1' ? 'в районе Ката, в 850 м от пляжа Карон'
+      : id === '2' ? 'трансфер в районе Ката, в 1 км от пляжа'
+        : 'в 500 м от пляжа Ката, трансфер в район Ката';
+    return new Response(`HOTEL_ID = ${id === '4' ? '1' : id},<p><b>Расположение:</b><br> ${location}</p>`,
+      { headers: { 'content-type': 'text/html' } });
+  });
+  const admit = async () => true;
+  assert.equal(await areaLookup('tez:1', new AbortController().signal, admit), 'Ката');
+  assert.equal(await areaLookup('tez:1', new AbortController().signal, admit), 'Ката');
+  assert.equal(await areaLookup('tez:2', new AbortController().signal, admit), undefined);
+  assert.equal(await areaLookup('tez:3', new AbortController().signal, admit), undefined);
+  assert.equal(await areaLookup('tez:4', new AbortController().signal, admit), undefined);
+  assert.equal(await areaLookup('tez:5', new AbortController().signal, async () => false), undefined);
+  assert.equal(lookups, 4, 'property facts and negative lookups are cached, and admission is enforced');
+  const kata: SearchProfile = { ...profile, intent: { summary: 'Ката', places: [
+    { country: 'Таиланд', region: 'Пхукет', area: 'Ката' },
+    { country: 'Таиланд', region: 'Пхукет', area: 'Карон' },
+  ], must: [], prefer: [], keywords: ['Ката'] } };
+  const phuket = { 'stay.country': 'Таиланд', 'stay.region': 'Пхукет' };
+  assert.equal(tezIntentFits(kata, { ...phuket, 'hotel.name': 'KATA HOTEL' }), false);
+  assert.equal(tezIntentFits(kata, { ...phuket, 'stay.area': 'Патонг' }), false);
+  assert.equal(tezIntentFits(kata, { ...phuket, 'stay.area': 'Карон' }), true);
+  assert.equal(tezIntentFits({ ...kata, intent: { ...kata.intent!, must: ['пляж'] } },
+    { ...phuket, 'stay.area': 'Ката', 'hotel.name': 'пляж' }), false);
+  assert.equal(tezIntentFits(profile, {}), true);
   const f = fixture(t);
   const family: SearchProfile = { ...childProfile, id: 'phuket-family', hard: {
     originIds: ['LED'], destinationIds: ['HKT'], nights: { min: 12, max: 14 },
@@ -203,12 +234,15 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   const windows: string[][] = [];
   let first = true;
   let alternate = '176000';
+  let areaPages = false;
   const galleryImage = await sharp({ create: { width: 400, height: 240, channels: 3, background: '#f00070' } }).jpeg().toBuffer();
   const sourceOptions: TravelSourcesOptions = { ...options, tez: { ...options.tez, attempts: 1, async fetch(input) {
     const url = new URL(String(input));
     const params = url.searchParams;
     if (url.pathname === '/hotel.html') return new Response(
-      `HOTEL_ID = ${params.get('id')}, SITE_HOTEL_ID = 29097,`, { headers: { 'content-type': 'text/html' } });
+      `HOTEL_ID = ${params.get('id')}, SITE_HOTEL_ID = 29097,`
+      + (areaPages ? `<p><b>Расположение:</b><br> в районе ${params.get('id') === '800002' ? 'Ката' : 'Патонг'}, в 1 км от моря</p>` : ''),
+      { headers: { 'content-type': 'text/html' } });
     if (url.pathname === '/data/siteGalleries.html') return Response.json({
       success: true, mainSiteGallery: { folder: 'hotel/29097', name: 'pool.jpg' },
     });
@@ -232,7 +266,7 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
     const wrongParty = row.map((field, i) => i === 9 ? [[1, 0, 0]] : field);
     return Response.json({ ...payload, data: [foreign, wrongParty, ...Array(96).fill(row),
       tezRow(early ? '05.03.2027' : '22.03.2027', '174000'),
-      tezRow(early ? '08.03.2027' : '25.03.2027', alternate, 800001)] });
+      tezRow(early ? '08.03.2027' : '25.03.2027', alternate, areaPages ? 800002 : 800001)] });
   } } };
   const host = f.open(sourceOptions);
   await host.start();
@@ -344,7 +378,6 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
     notifications: { ...family.notifications, quietHours: { start: '21:00', end: '22:00' } },
   } }));
   await reopened.sources.runNow();
-  await reopened.sources.runNow();
   assert.equal(f.sends(), beforePolicy, 'quiet hours defer delivery');
   f.setTime('2026-12-14T22:00:00Z');
   await reopened.sources.runNow();
@@ -358,7 +391,6 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
   assert.deepEqual(f.screen().reply_markup?.inline_keyboard[0][0], openHotel);
   assert.equal(f.screen().reply_markup?.inline_keyboard[0][1].text, 'Не интересно');
   assert.equal(f.scalar('SELECT count(*) FROM tez_ignores'), 0);
-  await reopened.sources.runNow();
   await reopened.sources.runNow();
   assert.match(f.notifications.at(-1)!, /<b>169 000 ₽<\/b>[^\n]+\nЗаезд 2 марта 2027/u);
   assert.deepEqual(f.screen().reply_markup?.inline_keyboard[0][0], openHotel);
@@ -382,7 +414,6 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
     return false;
   });
   await reopened.sources.runNow();
-  await reopened.sources.runNow();
   assert.equal(revokedMedia, 1);
   assert.equal(revokedFallback, 0, 'detach during sendPhoto fences text fallback');
   for (const destination of ['TH', 'HKT']) {
@@ -400,6 +431,29 @@ test('TEZ alerts recover scoped Phuket quotes and persist tour and hotel ignores
         && query.tourId === (destination === 'TH' ? undefined : 14369)));
     }
   }
+  f.setChat(actor.chatId);
+  f.reject();
+  alternate = '180000';
+  assert.ok(reopened.owner.changeProfile({ kind: 'upsert', expectedRevision: 3,
+    profile: { ...family, intent: kata.intent } }));
+  const beforeStrict = f.alerts.length;
+  await reopened.sources.runNow();
+  assert.equal(f.alerts.length, beforeStrict, 'an unverified district cannot produce an indicative alert');
+  await f.openMenu();
+  await f.click('Мои поиски');
+  await f.click(/Пхукет|phuket-family/iu);
+  const strictResults = await f.click('Результаты TEZ');
+  assert.match(strictResults, /район проживания.*котировки недоступны/u);
+  assert.doesNotMatch(strictResults, /169000 RUB|168000 RUB|SUN & SEA|MAIKHAO/u);
+  areaPages = true;
+  await reopened.sources.runNow();
+  assert.ok(f.alerts.slice(beforeStrict).some(alert => alert.url.endsWith('id=800002')),
+    `a property with a verified district is selected ahead of cheaper unverified-area hotels: ${JSON.stringify(reopened.sources.diagnostics())}`);
+  assert.ok(f.alerts.slice(beforeStrict).every(alert => !alert.url.endsWith('id=642666')));
+  await f.openMenu();
+  await f.click('Мои поиски');
+  await f.click(/Пхукет|phuket-family/iu);
+  assert.match(await f.click('Результаты TEZ'), /SUN & SEA/u);
 });
 
 test('TEZ opt-in persists structured rows, fences other source/version pairs and recovers after a failed cycle and restart', async t => {

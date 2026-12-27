@@ -13,8 +13,9 @@ import { createCbrPrefetch, type CbrPrefetchOptions } from './sourcesFx';
 import { createManualSources, type ApprovedTelegramPostLookup } from './sourcesManual';
 import { isTezIndicative, tezFamilyParty, tezFamilyScope, tezParserVersion, tezQueries, type TezSearchFilters } from './sourcesTez';
 import { telegramSend } from './bot';
-import { createTezHotelPhotos, renderTezCard } from './tezCard';
+import { createTezHotelAreas, createTezHotelPhotos, renderTezCard } from './tezCard';
 import { sendTezAlert, tezAlertCallbacks, tezAlertCopy, tezPriceCaveat, tezTwoRoomsUnavailable } from './tezNotifications';
+import { tezIntentFits } from './tezIntent';
 
 type TezSchedule = SourceHttpOptions & {
   enabled: true;
@@ -184,6 +185,8 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
   }
 
   function indicativeQuotes(row: ProfileRef, queries: SearchJob['query'][]) {
+    const profile = current(row);
+    if (!profile) return [];
     const state = host.owner.tezContext();
     if (!state) return [];
     const { store, ownerId } = state;
@@ -198,13 +201,15 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
       .map(({ query, quote }) => [query, [quote]]));
     return snapshots.flatMap(({ query, bounds, quotes }) => {
       const best = (quotes ?? older.get(query))?.filter(quote => quote.checkIn >= today
-        && !ignored(quote)).sort(compareTezQuotes)[0];
+        && !ignored(quote) && tezIntentFits(profile, { 'stay.country': quote.stayCountry,
+          'stay.region': quote.stayRegion, 'stay.area': quote.stayArea })).sort(compareTezQuotes)[0];
       return best ? [{ scope, query, quote: { ...best, resort: best.resort ?? (bounds.tourId ? 'Пхукет' : undefined) } }] : [];
     });
   }
 
   const send = telegramSend(bot.api);
   const hotelPhoto = createTezHotelPhotos(enabled?.fetch);
+  const hotelArea = createTezHotelAreas(enabled?.fetch);
   async function notifyIndicative(date: string, count: (code: string) => void) {
     if (!enabled || !filters || !available()) return;
     let prepared = 0;
@@ -262,6 +267,8 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     if (!enabled || !filters || !available()) return [];
     const today = new Date(clock()).toISOString().slice(0, 10);
     return host.owner.tezFamilyQuotes(profile => {
+      // Persisted family summaries do not contain the facts needed to recheck intent.
+      if (!tezIntentFits(profile, {})) return [];
       const plan = tezQueries(profile, today, filters, enabled.familyAccommodations);
       return plan.status === 'planned' ? plan.queries.filter(query => query.familyParty).map(tezQueryScope) : [];
     });
@@ -308,6 +315,8 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     });
     return [
       ...rooms,
+      ...(profile.intent?.must.length || profile.intent?.places.some(place => place.area)
+        ? ['TEZ: район проживания и обязательные условия проверяются только по подтверждённым данным отеля; при отсутствии данных котировки недоступны.'] : []),
       `Покрытие: ${status}. Запросы за 24 ч: ${results.length}/${plan.queries.length}; ошибок: ${errors}.`,
       ...(missingPlacement ? [
         'Нет точного размещения для всех параметров поиска.',
@@ -396,6 +405,7 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
     }
     if (pendingSearches.length > maxSearches) count('search-cycle-limit');
     const batch = pendingSearches.splice(0, maxSearches);
+    let areaRequests = 0;
     const requests = { time: '', attempts: 0, returned: 0, failed: 0, rows: 0, mapped: 0 };
     for (const { query, profiles } of batch) {
       if (!available()) break;
@@ -441,8 +451,22 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
             role === 'child' && age.kind === 'dob' ? [age.dateOfBirth] : []),
         } : undefined;
         const indicative = isTezIndicative(query);
+        const needsArea = () => profiles.some(row => {
+          const intent = current(row)?.intent;
+          return intent && !intent.must.length && intent.places.some(place => place.area);
+        });
         const mapped = await source.search(query, family, indicative
-          ? tezFamilyScope(String(configuredOwner), profiles[0].profileId, profiles[0].revision) : undefined);
+          ? tezFamilyScope(String(configuredOwner), profiles[0].profileId, profiles[0].revision) : undefined,
+        needsArea() ? hotel => hotelArea(hotel, signal, async () => {
+          if (!eligible() || !needsArea() || areaRequests >= 4) return false;
+          areaRequests++;
+          try {
+            await enabled.admitRequest?.(AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
+          } catch {
+            return false;
+          }
+          return eligible() && Boolean(needsArea());
+        }) : undefined);
         requests.returned++;
         requests.rows += mapped.rows;
         requests.mapped += mapped.entries.length;
@@ -464,7 +488,8 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
             const { result, message } = entry;
             if (result.status !== 'partial') return [];
             const candidate = result.candidates[0];
-            const quote = matchesTezStay(candidate, value) && tezQuote(candidate, message.structuredFacts ?? {}, message.observedAt);
+            const facts = message.structuredFacts ?? {};
+            const quote = matchesTezStay(candidate, value) && tezIntentFits(value, facts) && tezQuote(candidate, facts, message.observedAt);
             return quote ? [{ entry, quote }] : [];
           }).sort((a, b) => compareTezQuotes(a.quote, b.quote));
           eligibleRowsCount = eligibleRows.length;
@@ -484,12 +509,12 @@ export function createTravelHostWithSources<C extends Context, Client extends Te
           return result.candidates.flatMap(candidate => {
             const { terms } = candidate;
             if (terms.tripType !== 'package' || terms.quote?.period !== 'stay' || !terms.originId || !terms.destinationId
-              || !matchesTezStay(candidate, profile)) return [];
+              || !matchesTezStay(candidate, profile) || !tezIntentFits(profile, facts)) return [];
             const quote = tezQuote(candidate, facts, message.observedAt);
             return quote ? [{ hotel: quote.hotel, tour: quote.tour }] : [];
           });
         }) : [];
-        record(mapped.moreResults === true || mapped.rows > 0 && (mapped.moreResults === 'unknown' || mapped.issues.length > 0)
+        record(needsArea() || mapped.moreResults === true || mapped.rows > 0 && (mapped.moreResults === 'unknown' || mapped.issues.length > 0)
           ? 'частично' : eligibleRowsCount ? 'ответ получен' : 'нет данных', exact);
         for (const { message, result } of entries) {
           try {

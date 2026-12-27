@@ -218,7 +218,7 @@ export function createTravelHost<C extends Context, Client extends TelegramSourc
     operations: { ...options.operations, socketPath: resolveOperationsSocketPath(options.operations?.socketPath) },
     pipeline: attachment.pipeline,
     dependencies: {
-      ...parsing, ...createMatchingRuntime({ ...matching, clock }), clock, delivery: attachment.delivery,
+      ...parsing, ...createMatchingRuntime({ ...matching, assess: options.searchAi?.assess, clock }), clock, delivery: attachment.delivery,
       verifyTransportPermalink({ revision: { post }, links }, url) {
         return post.source === telegramSource && /^-100[1-9]\d*$/.test(post.peerId) && /^[1-9]\d*$/.test(post.messageId)
           && url === `https://t.me/c/${post.peerId.slice(4)}/${post.messageId}` && links.includes(url);

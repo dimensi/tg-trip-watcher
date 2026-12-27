@@ -2,6 +2,7 @@ import type { ChatCompletion } from 'openai/resources/chat/completions';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, closeSync, openSync } from 'node:fs';
 import { parse } from 'dotenv';
+import { aiReserve } from '../runtime/aiModel';
 import { inlineLinks } from '../domain/inlineLinks';
 import { parseStage1 } from '../parser/stage1';
 import type { RawSourceMessage } from '../domain';
@@ -79,7 +80,7 @@ async function main() {
       const usage = response.usage;
       if (usage) {
         usageResponses++;
-        const debit = usage.prompt_tokens * 150 + usage.completion_tokens * 600;
+        const debit = aiReserve(usage.prompt_tokens, usage.completion_tokens, usage.prompt_tokens_details?.cached_tokens);
         reported += debit;
         if (debit > request.reserveNanoUsd) { stopped = 'usage-exceeded-reserve'; save(); break; }
       }

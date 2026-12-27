@@ -9,6 +9,7 @@ import { estimateFamilyPrice, type FamilyPricingOperand, type PricingPolicy } fr
 import { validRateAt } from '../intelligence/itineraries/money';
 import type { openSQLiteTravelRuntime } from '../services/sqliteTravelRuntime';
 import type { EvaluationInput, OfferIntelligence } from '../services/travelPorts';
+import { tezIntentFits } from './tezIntent';
 
 export type { ProfileData } from '../services/travelPorts';
 
@@ -16,6 +17,7 @@ export type MatchingFx = (request: { baseCurrency: string; quoteCurrency: string
   ReturnType<NonNullable<PricingPolicy['rateFor']>>;
 
 export interface MatchingDependencies {
+  assess?: OfferIntelligence['assess'];
   geo: GeoResolver;
   /** Supplier evidence for the exact profile revision and committed offer, valid at asOf. */
   pricingFor?: (input: Readonly<EvaluationInput>, asOf: string) => Omit<FamilyPricingOperand, 'profile' | 'rateDate'> | undefined;
@@ -64,6 +66,15 @@ export function createMatchingRuntime(deps: MatchingDependencies): {
     familyPricingPolicy: deps.familyPricingPolicy,
     familyReviewCurrent: deps.familyReviewCurrent,
     intelligence: {
+      async assess(input, signal) {
+        const facts = input.intentSource?.structuredFacts;
+        if (facts && input.offer.contributions[0]?.ref.parserVersion.startsWith('structured:tez-tour-')) {
+          const fits = tezIntentFits(input.profile.profile, facts);
+          return [{ constraint: 'searchIntent', priority: 'hard', outcome: fits ? 'met' : 'unknown',
+            explanation: fits ? 'Место проживания подтверждено TEZ Tour.' : 'TEZ Tour не подтверждает условия поиска.' }];
+        }
+        return deps.assess?.(input, signal) ?? [];
+      },
       evaluate(input) {
         const { ownerId, profileId, profileRevision, profile: data, offer } = input;
         const matchId = matchingId(ownerId, profileId, profileRevision, offer.versionId);
@@ -81,7 +92,7 @@ export function createMatchingRuntime(deps: MatchingDependencies): {
         }) : undefined;
         const match = evaluateProfile(revision, offer, estimate && {
           profileId, profileRevision, logicalOfferId: offer.logicalOfferId, versionId: offer.versionId, estimate,
-        }, { geo: deps.geo, matchId: () => matchId });
+        }, { geo: deps.geo, matchId: () => matchId, intentReasons: input.intentReasons });
         const incompatible = evidence === 'incompatible' || input.indicative === 'incompatible';
         const indicative = !evidence && typeof input.indicative === 'object' ? input.indicative : undefined;
         if (incompatible || (!evidence && (input.indicative !== undefined

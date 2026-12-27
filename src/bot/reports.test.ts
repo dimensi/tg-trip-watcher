@@ -6,8 +6,9 @@ import { test, type TestContext } from 'node:test';
 import { Bot } from 'grammy';
 import type { Message } from 'grammy/types';
 import { TravelStore } from '../storage';
-import { openOpenAiCosts } from '../reports/openAiCosts';
+import { AiBudgetExceeded, openOpenAiCosts } from '../reports/openAiCosts';
 import { openReportSchedule } from '../reports/schedule';
+import { configureAiModel } from '../runtime/aiModel';
 import { ownerPrivateGate } from './access';
 import { registerReports } from './reports';
 
@@ -83,7 +84,7 @@ function fixture(t: TestContext, withCosts = false) {
   let { bot, reports } = open();
   t.after(() => { reports.detach(); schedule.close(); costSchedule?.close(); costs?.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
   return {
-    calls, store, storePath: path, renderStarted, resume: () => release?.(), now: () => now,
+    calls, store, costs, storePath: path, renderStarted, resume: () => release?.(), now: () => now,
     setTime(value: number) { now = value; },
     render(value: typeof render) { render = value; },
     outcome(value: typeof output) { output = value; },
@@ -121,7 +122,20 @@ function token(f: ReturnType<typeof fixture>, fragment: string) {
 }
 
 test('scheduled daily and weekly sends persist, share rate limits, honor opt-out and deduplicate ambiguity', async t => {
-  const f = fixture(t);
+  const f = fixture(t, true);
+  const costs = f.costs!;
+  const pending = costs.begin('dialogue', 500_000_000);
+  assert.throws(() => costs.begin('post', 1), AiBudgetExceeded);
+  costs.finish(pending, 'failed');
+  assert.throws(() => costs.begin('post', 1), AiBudgetExceeded);
+  assert.match(costs.summary(), /dialogue · gpt-6-luna: 1 запросов/);
+  f.setTime(monday + day);
+  configureAiModel('gpt-4o-mini');
+  const priced = costs.begin('keywords', 100_000);
+  configureAiModel('gpt-6-luna');
+  costs.finish(priced, 'ok', { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 });
+  assert.match(costs.summary(), /keywords · gpt-4o-mini: 1 запросов, ≈ \$0\.000021/);
+  f.setTime(monday - 10_000);
   await f.command();
   const photo = f.lastMessage();
   await f.press(token(f, 'Отправлять раз в день'), photo);

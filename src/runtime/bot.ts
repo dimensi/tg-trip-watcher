@@ -67,6 +67,7 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
   let costSchedule: ReportSchedule | undefined;
   let app: ReturnType<typeof startMiniApp> | undefined;
   let menuOwner: number | undefined;
+  let lastBudgetDay: number | undefined;
   const { miniApp, searchAi } = options;
   const monitoring = options.monitoring ?? (() => false);
   const bound = (actor: { ownerUserId: number; chatId: number }) =>
@@ -150,13 +151,18 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
         if (owner === null || !recipientActor({chatId:String(owner)}) || !instance.hasRecipientBinding(String(owner), String(owner))) return [];
         return instance.listProfiles(String(owner)).flatMap(({ profileId, data }) =>
           data.preferences?.enabled === false ? [] : [{
-            owner: String(owner), id: profileId, destinations: destinationsOf(data.profile),
+            owner: String(owner), id: profileId, destinations: destinationsOf(data.profile), terms: data.profile.intent?.keywords,
           }]);
       });
       return registered;
     },
     openHome: async (ctx: C) => { await ux?.open(ctx); },
     tickReports: async () => {
+      const day = Math.floor((clock() + 3 * 3600000) / 86400000);
+      if (storage && searchAi && day !== lastBudgetDay) {
+        storage.resumeBudget();
+        lastBudgetDay = day;
+      }
       await reports?.tick();
       if (miniApp?.menu && app) {
         await app.ready;

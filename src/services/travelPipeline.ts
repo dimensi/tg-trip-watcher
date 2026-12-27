@@ -367,9 +367,19 @@ export class TravelPipeline {
     }
   }
 
-  private evaluate(input: Extract<Work, { kind: 'evaluate' }>['input']): WorkDisposition {
+  private async evaluate(input: Extract<Work, { kind: 'evaluate' }>['input'], signal: AbortSignal): Promise<WorkDisposition> {
     const comparisonIncomplete = Boolean(input.history?.truncated || input.history?.comparisonLimitations?.length);
-    const { drop, ...evaluation } = evaluationEnvelope.parse(this.deps.intelligence.evaluate(input));
+    const { intelligence } = this.deps;
+    let result = intelligence.evaluate(input);
+    // Reject incompatible dates, households etc. before spending a request.
+    if (input.profile.profile.intent && intelligence.assess && !result.match.reasons.some(r =>
+      r.priority === 'hard' && (r.outcome === 'unmet' || r.outcome === 'unknown'
+        && !['searchIntent','totalBudget','familySuitability'].includes(r.constraint)))) {
+      const intentReasons = await intelligence.assess(input, signal);
+      if (intentReasons === 'budget') return { status: 'parked', reason: 'budget' };
+      result = intelligence.evaluate({ ...input, intentReasons });
+    }
+    const { drop, ...evaluation } = evaluationEnvelope.parse(result);
     const { match } = evaluation;
     if (match.profileId !== input.profileId || match.versionId !== input.offer.versionId) throw new Error('Invalid evaluation');
     const now = this.clock();
@@ -390,7 +400,7 @@ export class TravelPipeline {
       if (claim.attempt > this.options.maxAttempts) disposition = { status: 'dead', reason: 'worker-error' };
       else if (claim.kind === 'parse') disposition = await this.parse(claim, controller);
       else if (claim.kind === 'project') disposition = { status: 'projected', projection: projectParse(claim, this.deps) };
-      else disposition = this.evaluate(claim.input);
+      else disposition = await this.evaluate(claim.input, controller.signal);
     } catch {
       disposition = this.workRetry(claim, 'worker-error');
     }

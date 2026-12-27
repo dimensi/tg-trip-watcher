@@ -280,7 +280,7 @@ function renderCard(input: OfferCardInput, now: Date): RenderedCard & { plain: s
     terms.flightStops !== undefined ? (terms.flightStops === 0 ? 'прямой' : `пересадок: ${terms.flightStops}`) : undefined,
     terms.checkedBags !== undefined ? `мест багажа: ${terms.checkedBags}` : undefined,
   ].filter(Boolean).join(' · ');
-  const hotel = [labels?.hotel ?? terms.propertyId, terms.hotelStars !== undefined ? `${terms.hotelStars}★` : undefined,
+  const hotel = [labels?.hotel ?? terms.hotelName ?? terms.propertyId, terms.hotelStars !== undefined ? `${terms.hotelStars}★` : undefined,
     labels?.room ?? terms.roomId].filter(Boolean).map(value => clean(String(value), 80)).join(' · ');
   const meals = labels?.meals ?? terms.mealPlanId;
   const sourceInfo = [
@@ -299,7 +299,9 @@ function renderCard(input: OfferCardInput, now: Date): RenderedCard & { plain: s
   for (const line of indicative?.lines ?? []) add(line);
   if (origin) add(`Откуда: ${origin}`);
   if (destination) add(`Куда: ${destination}`);
+  if (terms.stayArea) add(`Район проживания: ${terms.stayArea}`);
   if (terms.departureDate) add(`Вылет: ${terms.departureDate}`);
+  else if (terms.departureMonth) add(`Вылет: ${terms.departureMonth}, точная дата не указана`);
   if (terms.returnDate) add(`Обратно: ${terms.returnDate}`);
   if (terms.checkInDate) add(`Заезд: ${terms.checkInDate}`);
   if (terms.checkOutDate) add(`Выезд: ${terms.checkOutDate}`);
@@ -336,9 +338,9 @@ function renderCard(input: OfferCardInput, now: Date): RenderedCard & { plain: s
   }
   for (const match of matches) {
     const name = clean(profileNames?.get(match.profileId) ?? match.profileId, 80);
-    if (match.indicative) continue;
-    add(`Семья «${name}»: ${matchExplanation(match.estimate.explanation, quote)}`);
+    if (!match.indicative) add(`Семья «${name}»: ${matchExplanation(match.estimate.explanation, quote)}`);
     for (const reason of match.reasons) {
+      if (match.indicative && !['searchIntent','wish'].includes(reason.constraint)) continue;
       add(`«${name}» · ${reasonLabels[reason.outcome]}: ${matchExplanation(reason.explanation, quote)}`);
     }
   }
@@ -436,6 +438,7 @@ function compactCard(input: OfferCardInput): RenderedCard {
     add(familyLine(match.estimate, `«${name}»: ${matchLabel(match)} · семья: `, familyLimit, more), familyLimit);
   }
   const dates = [terms.departureDate && `вылет ${terms.departureDate}`, terms.returnDate && `обратно ${terms.returnDate}`,
+    !terms.departureDate && terms.departureMonth && `вылет ${terms.departureMonth}, без точной даты`,
     terms.checkInDate && `заезд ${terms.checkInDate}`, terms.checkOutDate && `выезд ${terms.checkOutDate}`,
     terms.nights !== undefined && `ночей: ${terms.nights}`].filter(Boolean).join(' · ');
   add(dates, 110);
@@ -445,7 +448,7 @@ function compactCard(input: OfferCardInput): RenderedCard {
   const route = [labels?.origin ?? terms.originId, labels?.destination ?? terms.destinationId]
     .filter(Boolean).join(' → ');
   add(route, 83);
-  const lodging = [labels?.hotel ?? terms.propertyId, labels?.meals ?? terms.mealPlanId].filter(Boolean).join(' · ');
+  const lodging = [terms.stayArea, labels?.hotel ?? terms.hotelName ?? terms.propertyId, labels?.meals ?? terms.mealPlanId].filter(Boolean).join(' · ');
   add(lodging, 85);
   if (deal && !indicative) {
     const score = deal.status === 'scored' ? `${deal.score}/100` : deal.status === 'sparse' ? 'мало данных' : 'несопоставимо';

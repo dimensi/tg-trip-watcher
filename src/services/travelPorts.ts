@@ -42,6 +42,8 @@ export interface EvaluationInput {
   profileRevision: number;
   profileGeneration: number;
   offer: OfferVersion;
+  intentSource?: RawSourceMessage;
+  intentReasons?: OfferMatch['reasons'];
   observations: readonly PriceObservation[];
   previous: readonly PriceObservation[];
   rubBudgetFx?: { asOf: string; rates: Readonly<Partial<Record<string, FxProvenance | null>>> };
@@ -86,6 +88,7 @@ export type TransportPermalinkVerifier = (message: RawSourceMessage, url: string
 
 export interface OfferIntelligence {
   evaluate(input: EvaluationInput): Evaluation;
+  assess?(input: EvaluationInput, signal: AbortSignal): Promise<OfferMatch['reasons'] | 'budget'>;
 }
 
 export interface ProjectedOffer {

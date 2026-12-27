@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { date } from '../../domain/common';
 import { SearchProfileSchema, type SearchProfile } from '../../domain/profile';
-import { resolveStage1Date } from '../../parser/stage1Dates';
+import { resolveStage1Date, stage1NextDay } from '../../parser/stage1Dates';
 import { normalizeStage1Geo, stage1GeoAliases, stage1ForeignDestinations } from '../../parser/stage1Vocabulary';
 import type { ProfileSettings, SavedProfile } from './ports';
 
@@ -21,6 +21,7 @@ export const geoAliases: Readonly<Record<string, string>> = {
   'оаэ': 'AE', 'эмираты': 'AE', 'вьетнам': 'VN', 'китай': 'CN', 'мальдивы': 'MV',
   'грузия': 'GE', 'армения': 'AM', 'пхукет': 'HKT', 'бангкок': 'BKK', 'анталья': 'AYT',
   'стамбул': 'IST', 'дубай': 'DXB', 'москва': 'MOW', 'москвы': 'MOW', 'москву': 'MOW',
+  'фуджейра': 'FUJ', 'фуджейру': 'FUJ', 'фуджера': 'FUJ', 'фуджеру': 'FUJ',
   'питер': 'LED', 'питера': 'LED', 'петербург': 'LED', 'петербурга': 'LED',
   'санкт-петербург': 'LED', 'санкт-петербурга': 'LED', 'спб': 'LED',
   'казань': 'KZN', 'казани': 'KZN', 'екатеринбург': 'SVX', 'екатеринбурга': 'SVX',
@@ -34,7 +35,7 @@ const placeNames: Readonly<Record<string, string>> = {
   MOW: 'Москва', LED: 'Санкт-Петербург', KZN: 'Казань', SVX: 'Екатеринбург', KUF: 'Самара',
   OVB: 'Новосибирск', IKT: 'Иркутск', MRV: 'Минеральные Воды', GOJ: 'Нижний Новгород', AER: 'Сочи',
   VVO: 'Владивосток', HKT: 'Пхукет', PYX: 'Паттайя', BKK: 'Бангкок', KBV: 'Краби', USM: 'Самуи',
-  AYT: 'Анталья', IST: 'Стамбул', DXB: 'Дубай', AUH: 'Абу-Даби', CAI: 'Каир', SSH: 'Шарм-эль-Шейх',
+  AYT: 'Анталья', IST: 'Стамбул', DXB: 'Дубай', AUH: 'Абу-Даби', FUJ: 'Фуджейра', CAI: 'Каир', SSH: 'Шарм-эль-Шейх',
   HRG: 'Хургада', TBS: 'Тбилиси', EVN: 'Ереван', BJS: 'Пекин', SHA: 'Шанхай', SYX: 'Санья',
   ZNZ: 'Занзибар', LON: 'Лондон', PAR: 'Париж',
 };
@@ -113,7 +114,7 @@ export function dates(value: string, reference = today()): Criteria['departureDa
   const calendarDay = (value: string) => resolveStage1Date(value, reference)?.value;
   const text = value.trim().toLowerCase().replaceAll('ё', 'е')
     .replace(/\s+[—–]\s*|\s*[-]\s+/g, '..').replace(/[—–]/g, '..')
-    .replace(/\s+по\s+/g, '..').replace(/\s+/g, ' ').replace(/\s*\.\.\s*/g, '..');
+    .replace(/\s+(?:по|до)\s+/g, '..').replace(/\s+/g, ' ').replace(/\s*\.\.\s*/g, '..');
   const whole = /^(\d{4})$/.exec(text) ?? /^([а-я]+)\s(\d{4})$/.exec(text);
   if (whole) {
     const month = whole[2] === undefined ? 1 : monthStarts.findIndex((start) => new RegExp('^' + start).test(whole[1])) + 1;
@@ -129,23 +130,29 @@ export function dates(value: string, reference = today()): Criteria['departureDa
   if (parts.length > 2) throw new FieldError(unreadableDates);
   const left = parts[0].trim();
   const right = parts[1]?.trim() ?? '';
+  const startDay = (raw: string) => {
+    const day = calendarDay(raw);
+    return day && left.startsWith('после ') ? stage1NextDay(day) : day;
+  };
   if (parts.length === 1) {
     if (upperBound.test(left)) {
       const to = calendarDay(left.replace(upperBound, ''));
       if (!to) throw new FieldError(unreadableDates);
       return { to };
     }
-    const from = calendarDay(left.replace(lowerBound, ''));
+    const from = startDay(left.replace(lowerBound, ''));
     if (!from) throw new FieldError(unreadableDates);
     if (from < reference && !lowerBound.test(left)) throw new FieldError(passedDates);
     return lowerBound.test(left) ? { from } : { from, to: from };
   }
-  // «10–22 марта 2027»: the first day shares the month and year named by the second.
+  // A bare day can share the other endpoint's month and year in either direction.
+  const shareMonth = (value: string, other: string) => /^\d{1,2}$/u.test(value) && /^\d{1,2} [а-я]/u.test(other)
+    ? value + other.replace(/^\d{1,2}/u, '') : value;
   const start = left.replace(lowerBound, '');
-  const shared = /^\d{1,2}$/u.test(start) && /^\d{1,2}\s+[а-я]/u.test(right);
-  const fromText = shared ? start + ' ' + right.replace(/^\d{1,2}\s+/u, '') : start;
-  const toText = right.replace(upperBound, '');
-  const from = fromText ? calendarDay(fromText) : undefined;
+  const end = right.replace(upperBound, '');
+  const fromText = shareMonth(start, end);
+  const toText = shareMonth(end, start);
+  const from = fromText ? startDay(fromText) : undefined;
   const to = toText ? calendarDay(toText) : undefined;
   if (!from && !to || fromText && !from || toText && !to) throw new FieldError(unreadableDates);
   if (from && to && from > to) throw new FieldError('Начало периода позже конца. Напишите: «с 10 по 22 марта 2027».');
@@ -539,8 +546,9 @@ function peopleCount(adults: number, children: number): string {
 /** One line for lists: the direction and the party, in plain words. */
 export function searchSummary(profile: SearchProfile): string {
   const { originIds, destinationIds, originAirports, destinationAirports } = profile.hard;
+  const requested = profile.intent?.places.map(p => [p.country, p.region, p.area].filter(Boolean).join(' · ')).join(' или ');
   return (placeList(originIds ?? originAirports ?? []) || 'Любой город вылета')
-    + ' → ' + (placeList(destinationIds ?? destinationAirports ?? []) || 'Любое направление');
+    + ' → ' + (requested || placeList(destinationIds ?? destinationAirports ?? []) || 'Любое направление');
 }
 
 export function describeProfile(draft: ProfileDraft): string {
@@ -553,6 +561,9 @@ export function describeProfile(draft: ProfileDraft): string {
   };
   return [
     name || 'Новый поиск', searchSummary(profile),
+    profile.intent?.summary,
+    ...(profile.intent?.must.length ? ['Обязательно: ' + profile.intent.must.join('; ')] : []),
+    ...(profile.intent?.prefer.length ? ['Желательно: ' + profile.intent.prefer.join('; ')] : []),
     fact('departureDates', 'любые') + ' · ' + fact('nights', 'любые'),
     fact('totalBudget', 'любой'),
     'Кто едет: ' + (pending ? peopleCount(pending.adults, pending.children) : partyText(profile.travelers) || 'не указано'),

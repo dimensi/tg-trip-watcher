@@ -6,7 +6,7 @@ import { indicativeTerms } from './indicativeTerms';
 import type { MatchingDependencies } from './matching';
 
 type Reader = NonNullable<MatchingDependencies['readIndicative']>;
-const eligibleParsers = [STAGE1_PARSER_VERSION, 'openai-whole-post-v1', 'openai-whole-post-v2', WHOLE_POST_VERSION,
+const eligibleParsers = [STAGE1_PARSER_VERSION, 'openai-whole-post-v1', 'openai-whole-post-v2', 'openai-whole-post-v3', WHOLE_POST_VERSION,
   keywordLocalVersion(WHOLE_POST_VERSION)];
 
 const childPriceByRequest = /(?<!\p{L})(?:цен[ау]|стоимость|тариф)\s+(?:для|на|за)\s+(?:реб[её]нка|детей)\s*[:–—-]?\s*(?:уточня(?:йте|ется)|по запросу)(?!\p{L})|(?<!\p{L})детск(?:ая цена|ий тариф)\s*[:–—-]?\s*(?:уточня(?:йте|ется)|по запросу)(?!\p{L})/iu;
@@ -88,7 +88,15 @@ export function readIndicativeQuote(
   const postUrl = `https://t.me/c/${peerId.slice(4)}/${messageId}`;
   const cutoff = instant.safeParse(start && earliest + 'T00:00:00Z');
   if (cutoff.success && Date.parse(cutoff.data) <= Date.parse(asOf)) return 'incompatible';
-  const validUntil = cutoff.success ? conditions.cutoff && conditions.cutoff < cutoff.data ? conditions.cutoff : cutoff.data : undefined;
+  // A month is not an invented departure day. Only show a recent, explicitly
+  // month-scoped publication as indicative, never beyond the advertised month.
+  const month = !earliest && terms.departureMonth && source.candidate.evidence.departureMonth?.state === 'derived'
+    ? new Date(terms.departureMonth + '-01') : undefined;
+  const freshness = month && new Date(Math.min(month.setUTCMonth(month.getUTCMonth() + 1),
+    Date.parse(capture.postedAt) + 86400000)).toISOString();
+  const expiry = cutoff.success ? cutoff.data : freshness;
+  const validUntil = expiry && conditions.cutoff && conditions.cutoff < expiry ? conditions.cutoff : expiry;
+  if (validUntil && Date.parse(validUntil) <= Date.parse(asOf)) return 'incompatible';
   const basis = quoteEvidence?.basis?.locators[0];
   const group = quote.basis.kind === 'group' && basis?.kind === 'text' && basis.field === original.field
     && (!multi || inBounds(basis)) && resolvesEvidenceLocator(basis, capture) ? groupTail.exec(variant.slice(basis.span.end - offset)) : null;

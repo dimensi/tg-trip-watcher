@@ -12,6 +12,7 @@ type EvidenceField = keyof OfferVersion['evidence'];
 export interface MatchOptions {
   readonly geo: GeoResolver;
   readonly matchId?: MatchIdentity;
+  readonly intentReasons?: Reason[];
 }
 
 export type EstimateForProfile = (revision: ProfileRevision, offer: OfferVersion) => ScopedFamilyEstimate | undefined;
@@ -147,7 +148,15 @@ function criteriaReasons(
     const within = (actual: string) => (!from || actual >= from) && (!to || actual <= to);
     const departure = fact(offer, 'departureDate');
     const checkIn = fact(offer, 'checkInDate');
-    if (tripType !== undefined) {
+    const month = fact(offer, 'departureMonth');
+    if (month && !departure && !hotelOnly && tripType !== undefined) {
+      const first = month + '-01';
+      const end = new Date(first);
+      end.setUTCMonth(end.getUTCMonth() + 1, 0);
+      const last = end.toISOString().slice(0, 10);
+      add('departureDates', result(within(first) && within(last) ? 'met'
+        : (from && last < from || to && first > to) ? 'unmet' : 'unknown', `Месяц вылета: ${month}, точный день не указан.`));
+    } else if (tripType !== undefined) {
       add('departureDates', hotelOnly ? compare(checkIn, 'Check-in date', window, within)
         : compare(departure, 'Departure date', window, within));
     } else if (departure === undefined || checkIn === undefined) {
@@ -197,6 +206,16 @@ export function evaluateProfile(
   const { profile } = revision;
   const estimate = applicableFamilyEstimate(revision, offer, scopedEstimate);
   const hard = criteriaReasons(profile.hard, 'hard', offer, estimate, options.geo);
+  if (profile.intent) {
+    // Provider routing IDs are coarse hints, not the requested place of stay.
+    const routing = hard.findIndex(r => r.constraint === 'destinationIds');
+    if (profile.intent.places.length && routing !== -1) hard.splice(routing, 1);
+    const reasons = options.intentReasons;
+    if (reasons?.some(r => r.priority === 'hard' && r.constraint === 'searchIntent')) {
+      hard.push(...reasons.filter(r => r.priority === 'hard'));
+    } else hard.push({ constraint: 'searchIntent', priority: 'hard', outcome: 'unknown',
+      explanation: 'Условия поиска не подтверждены.' });
+  }
   const status = hard.some(({ outcome }) => outcome === 'unmet') ? 'ineligible'
     : hard.some(({ outcome }) => outcome === 'unknown') ? 'needs-evidence' : 'eligible';
   return OfferMatchSchema.parse({
@@ -204,7 +223,8 @@ export function evaluateProfile(
     profileId: profile.id,
     versionId: offer.versionId,
     status,
-    reasons: [...hard, ...criteriaReasons(profile.preferred, 'preferred', offer, estimate, options.geo)],
+    reasons: [...hard, ...criteriaReasons(profile.preferred, 'preferred', offer, estimate, options.geo),
+      ...(options.intentReasons ?? []).filter(r => r.priority === 'preferred')],
     estimate,
   });
 }

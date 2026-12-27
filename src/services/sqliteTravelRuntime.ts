@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as pause } from 'node:timers/promises';
 import Database from 'better-sqlite3';
+import { sourceRevisionKey } from '../domain/ingestion';
 import { TravelStore as SQLiteStore, type JobClaim, type StorageOptions } from '../storage';
 import type { ProjectionDisposition } from '../storage';
 import type { TelegramSourceSink } from '../telegram/sourceRunner';
@@ -88,6 +89,8 @@ export function sqliteTravelStore(storage: SQLiteStore): TravelStore {
           ownerId: profile.ownerId, profileId: profile.profileId, profile: profile.data, profileRevision: profile.revision,
           profileGeneration: storage.getProfileGeneration(profile.ownerId),
           offer: current.offer, observations: current.observations, previous, rubBudgetFx,
+          intentSource: profile.data.profile.intent && current.offer.contributions.length === 1
+            ? storage.getMessage(sourceRevisionKey(current.offer.contributions[0].ref.revision)) : undefined,
           history: { reference: snapshot.historyReference, truncated: snapshot.historyTruncated,
             context: snapshot.historyContext, sourceHeads: snapshot.sourceHeads, comparisonLimitations: snapshot.comparisonLimitations,
             committed(observation) {
@@ -256,6 +259,7 @@ export function openSQLiteTravelRuntime(path: string,
   } : store;
   try {
     const pipeline = createTravelPipeline({ ...deps, clock, store: pipelineStore, intelligence: {
+      assess: deps.intelligence.assess,
       evaluate(input) {
         const asOf = input.rubBudgetFx?.asOf ?? iso(clock());
         return deps.intelligence.evaluate({ ...input,

@@ -126,9 +126,13 @@ export function verifyParseEvidence(result: ReadyParse, read: (revisionKey: stri
 function normalize(attributed: AttributedCandidate, captures: RawCaptures, authority: ProjectionAuthority): ProjectedOffer | undefined {
   const { candidate, ref } = attributed;
   const { terms } = candidate;
-  // Undated or untyped evidence belongs in the parse record until it can be normalized.
+  // Month-only ads can support an indicative quote, not a precise itinerary.
+  const monthQuote = terms.tripType === 'package' && terms.departureMonth
+    && candidate.evidence.departureMonth?.state === 'derived' && candidate.evidence.departureMonth.locators.length
+    && terms.quote?.certainty === 'observed' && candidate.quoteEvidence?.basis?.state === 'observed'
+    && terms.quote.basis.kind !== 'unknown' && ref.revision.post.source === 'telegram.mtproto';
   if (!terms.tripType || candidate.evidence.tripType?.state === 'uncertain'
-    || (terms.tripType === 'hotel' ? !terms.checkInDate : !terms.departureDate)
+    || (terms.tripType === 'hotel' ? !terms.checkInDate : !terms.departureDate && !monthQuote)
     || candidate.evidence[terms.tripType === 'hotel' ? 'checkInDate' : 'departureDate']?.state === 'uncertain') return;
   const raw = verifiedCaptures(candidate, captures);
   if (!raw) return;

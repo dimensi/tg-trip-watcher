@@ -5,6 +5,8 @@ import type { FamilyPricingOperand } from '../pricing';
 import type { EvaluationInput, ReadyParse } from '../services/travelPorts';
 import { iso, now, parsed, raw } from '../services/travelTestFixtures';
 import { fixture, profile } from './matchingTestFixtures';
+import { openSearchAi } from './searchAi';
+import type { ChatCompletion } from 'openai/resources/chat/completions';
 
 function checkout(message: RawSourceMessage, amount = '120', children?: number): ReadyParse {
   const result = parsed(message, amount);
@@ -93,7 +95,55 @@ test('4–7 and 25 SQLite evaluates geography and independent scoped family quot
     assert.equal(byPeer(peer).estimate.status, status);
   }
   assert.equal(f.runtime.storage.listMatches('owner').length, 18);
+  await verifyStayIntent(t);
 });
+
+async function verifyStayIntent(t: import('node:test').TestContext) {
+  let calls = 0;
+  const ai = openSearchAi(':memory:', async request => {
+    calls++;
+    const payload = String(request.messages[1].content);
+    assert.doesNotMatch(payload, /1990-01-01|guest-0|https:/);
+    const kata = payload.includes('на Кате');
+    return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+      placeIndex: kata ? 0 : null, location: { outcome: kata ? 'met' : 'unmet', quote: kata ? 'на Кате' : 'на Кароне' },
+      must: [], prefer: [],
+    }) } }] } as ChatCompletion;
+  }, undefined, () => true);
+  t.after(() => ai.close());
+  const f = fixture(t, message => {
+    const result = checkout(message);
+    const candidate = result.candidates[0];
+    candidate.evidence.tripType = { state: 'derived', reason: 'variant', locators: [{
+      kind:'text', field:'text', revision:message.revision, span:{start:0,end:message.text!.length},
+    }] };
+    if (message.revision.post.peerId !== '3') {
+      candidate.terms.stayArea = message.revision.post.peerId === '1' ? 'Кате' : 'Кароне';
+      candidate.evidence.stayArea = candidate.evidence.tripType;
+    }
+    return result;
+  }, { assess: ai.assess });
+  const search = profile('strict');
+  search.intent = { summary:'Только Ката', places:[{country:'Таиланд',region:'Пхукет',area:'Ката'}],
+    keywords:['пхукет'], must:[], prefer:[] };
+  f.add(search);
+  for (const [index, location] of ['на Кате','на Кароне','без адреса, трансфер на Кату'].entries()) {
+    f.runtime.pipeline.acceptMessage({ ...raw(String(index+1)), postedAt:new Date().toISOString(), text:`Пхукет. Отель ${location}.` });
+  }
+  await f.flush();
+  assert.equal(calls, 2);
+  const matches = f.runtime.storage.listMatches('owner');
+  assert.equal(matches.length, 3);
+  assert.equal(matches.filter(m => m.match.status === 'eligible').length, 1);
+  assert.ok(matches.some(m => m.match.reasons.some(r => r.explanation.includes('на Кате'))));
+  f.add({ ...search, notifications:{timeZone:'UTC',mode:{kind:'off'}} }, 1);
+  await f.flush();
+  assert.equal(calls, 2, 'notification-only revisions reuse grounded decisions');
+  f.add({ ...search, intent:{ ...search.intent, must:['Первая линия'] } }, 2);
+  await f.flush();
+  assert.equal(calls, 4);
+  assert.equal(f.runtime.storage.listMatches('owner').filter(m => m.match.status === 'eligible').length, 0);
+}
 
 test('SQLite family budget uses a timely injected FX rate and reevaluates when the authority lacks one', async (t) => {
   let future = false;

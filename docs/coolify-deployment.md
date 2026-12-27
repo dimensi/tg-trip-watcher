@@ -4,6 +4,10 @@ The home server is private. GitHub Actions publishes the image and a release
 marker; a user systemd timer on the Docker host handles delivery to Coolify.
 The host runs an installed script, never code downloaded from a workflow artifact.
 
+This differs from the [shared SSH tunnel workflow](https://github.com/dimensi/home-portal/blob/main/docs/deployment.md#github-actions-secrets)
+used by [max-telegram-forwarder](https://github.com/dimensi/max-telegram-forwarder/blob/main/.github/workflows/deploy.yml).
+Do not enable both deployers for this bot: a second rollout could interrupt polling.
+
 ## Safety gate
 
 `Deploy` queues a release only if the repository variable `COOLIFY_DEPLOY_ENABLED`
@@ -47,10 +51,11 @@ run on the current head of `main` (push or manual dispatch only). The marker
 and attempt. Only the full SHA tag is deployed, never `latest`.
 
 Keep the Coolify token on the host, scoped to **this application only**, with
-`read`, `write`, `deploy` and 90-day expiration. Use `~/.config/tg-trip-watcher/coolify.token`
-(0600); systemd passes it via `LoadCredential`. Rotate by replacing the file,
-verifying the next deployment, then revoking the previous token. No credentials
-go into the repository. This setup requires a public repository and an existing
+`read`, `write`, `deploy` and expiry **Never**. Use `~/.config/tg-trip-watcher/coolify.token`
+(0600); systemd passes it via `LoadCredential`. No scheduled renewal is needed.
+If rotation is necessary, replace the file, verify the next deployment, then
+revoke the previous token. No credentials go into the repository.
+This setup requires a public repository and an existing
 running bot with a consistent container name (application UUID), volume `<uuid>-data`,
 and the local Coolify API at `127.0.0.1:8000`.
 

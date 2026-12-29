@@ -6,7 +6,8 @@ import { isEligibleInlineUrl, scanInlineLinks } from '../domain/inlineLinks';
 import { resolveStage1Date, stage1DateToken, stage1NextDay } from '../parser/stage1Dates';
 import { packageForCity, readScopedPrice } from '../parser/stage1Local';
 import { normalizeStage1Geo } from '../parser/stage1Vocabulary';
-import { AiBudgetExceeded, type OpenAiCosts } from '../reports/openAiCosts';
+import { AiBudgetExceeded, type OpenAiCosts, type WholePostDecodeIssue, type WholePostDiagnostic,
+  type WholePostRejection } from '../reports/openAiCosts';
 import type { RevisionParser } from '../services/travelPorts';
 import { aiModel, aiReasoning, aiReserve } from './aiModel';
 
@@ -165,20 +166,36 @@ const variantFacts = {
   flightStops: /(?<![\p{L}\d])(?:(\d{1,2})[ \t]+пересад(?:ка|ки|ок)|с[ \t]+одной[ \t]+пересадкой|с[ \t]+пересадкой|без[ \t]+пересадок|прям(?:ой|ые|ых|ом)[ \t]+рейс(?:ы|ов|е|ах)?)(?!\p{L})/giu,
 };
 
+class WholePostDecodeError extends Error {
+  constructor(readonly issue: WholePostDecodeIssue) { super(issue); }
+}
+
 export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<typeof prepareWholePost>, reply: ChatCompletion) {
   const choice = reply.choices[0];
-  if (choice?.finish_reason !== 'stop' || choice.message.refusal || !choice.message.content) throw new Error('Incomplete model output');
-  const { offers } = envelope.parse(JSON.parse(choice.message.content));
+  if (choice?.message.refusal) throw new WholePostDecodeError('refused');
+  if (choice?.finish_reason !== 'stop' || !choice.message.content) throw new WholePostDecodeError('incomplete');
+  let body: unknown;
+  try { body = JSON.parse(choice.message.content); }
+  catch { throw new WholePostDecodeError('invalid-json'); }
+  const parsedEnvelope = envelope.safeParse(body);
+  if (!parsedEnvelope.success) throw new WholePostDecodeError('invalid-envelope');
+  const { offers } = parsedEnvelope.data;
   const lines = new Map([...prepared.fields.text.lines, ...prepared.fields.caption.lines]);
   const order = [...lines.keys()];
+  const reasons: Partial<Record<WholePostRejection, number>> = {};
+  function reject(reason: WholePostRejection) {
+    reasons[reason] = (reasons[reason] ?? 0) + 1;
+  }
   const rows = offers.flatMap(offer => {
     const parsed = localRow.safeParse(offer);
-    if (!parsed.success) return [];
+    if (!parsed.success) { reject('row-shape'); return []; }
     const data = parsed.data;
     const first = order.indexOf(data.first);
     const last = order.indexOf(data.last);
-    return first >= 0 && last >= first && lines.get(data.first)?.field === lines.get(data.last)?.field
-      ? [{ data, first, last }] : [];
+    if (first < 0 || last < first || lines.get(data.first)?.field !== lines.get(data.last)?.field) {
+      reject('line-range'); return [];
+    }
+    return [{ data, first, last }];
   });
   const header = Math.min(...rows.map(row => row.first));
   const footerStart = Math.max(...rows.map(row => row.last));
@@ -223,7 +240,7 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
     const field = prepared.fields[head.field];
     const tip = lines.get(data.last)!;
     const type = evidence(head.field, field.offset(head.start), field.offset(tip.start + tip.text.length), 'publication-offer-type');
-    if (!type) continue;
+    if (!type) { reject('struck-offer'); continue; }
     const terms: OfferCandidate['terms'] = { tripType: data.tripType };
     const facts: OfferCandidate['evidence'] = { tripType: type };
     for (const key of ['hotelStars', 'checkedBags', 'flightStops'] as const) {
@@ -428,7 +445,9 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
       }
     }
     if (!terms.quote && data.price != null) lostFields++;
-    if (!terms.destinationId && !terms.quote && !terms.departureDate && !terms.checkInDate) continue;
+    if (!terms.destinationId && !terms.quote && !terms.departureDate && !terms.checkInDate) {
+      reject('no-grounded-core'); continue;
+    }
     const id = typeof data.link === 'string' ? data.link : '';
     const link = field.links.get(id);
     const start = head.start;
@@ -440,15 +459,16 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
     const ownedLink = link?.target && !foreign && (link.start >= start && link.end <= end || footer) ? [link.target] : [];
     if (id && !ownedLink.length) lostFields++;
     const key = JSON.stringify([data.first, terms.destinationId, terms.departureDate, terms.checkInDate, terms.quote?.original]);
-    if (keys.has(key)) continue;
+    if (keys.has(key)) { reject('duplicate'); continue; }
     const candidate = OfferCandidateSchema.safeParse({ terms, evidence: facts, quoteEvidence,
       sources: [{ revision: message.revision, links: ownedLink }] });
     if (candidate.success) { keys.add(key); candidates.push(candidate.data); }
+    else reject('candidate-schema');
   }
   const linkCounts = new Map<string, number>();
   for (const candidate of candidates) for (const url of candidate.sources[0].links) linkCounts.set(url, (linkCounts.get(url) ?? 0) + 1);
   for (const candidate of candidates) candidate.sources[0].links = candidate.sources[0].links.filter(url => linkCounts.get(url) === 1);
-  return { candidates, rejected: offers.length - candidates.length, lostFields };
+  return { candidates, rejected: offers.length - candidates.length, lostFields, reasons };
 }
 
 function groundPrice(message: RawSourceMessage, locator: EvidenceLocator, price: z.infer<typeof priceSchema>) {
@@ -514,22 +534,27 @@ export function wholePostParser(fallback: RevisionParser, authorize: (message: R
       let attempt: ReturnType<OpenAiCosts['begin']> | undefined;
       let response: ChatCompletion | undefined;
       let outcome: 'ok' | 'invalid' | 'failed' = 'failed';
+      let diagnostic: WholePostDiagnostic | undefined;
       try {
         context.signal.throwIfAborted();
-        attempt = costs?.begin('post', prepared.reserveNanoUsd);
+        attempt = costs?.begin('post', prepared.reserveNanoUsd, context.trace);
         response = await transport(prepared.request, context.signal);
         context.signal.throwIfAborted();
         outcome = 'invalid';
-        const { candidates, rejected } = decodeWholePost(message, prepared, response);
+        const { candidates, rejected, lostFields, reasons } = decodeWholePost(message, prepared, response);
+        diagnostic = { accepted: candidates.length, rejected, lostFields, reasons };
         if (!rejected) outcome = 'ok';
         if (!candidates.length && rejected) return { status: 'retry', reason: 'parser-degraded' };
         return { status: 'result', result: { revision: message.revision, parserVersion: WHOLE_POST_VERSION,
           candidates, ...(rejected ? { status: 'partial', issues: ['whole-post-invalid-offer'] } : { status: 'success' }) } };
       } catch (error) {
         if (error instanceof AiBudgetExceeded) return { status: 'budget-rejected' };
+        if (outcome === 'invalid' && !diagnostic) {
+          diagnostic = { issue: error instanceof WholePostDecodeError ? error.issue : 'decoder-error' };
+        }
         return { status: 'retry', reason: context.signal.aborted ? 'timeout' : 'provider' };
       } finally {
-        if (attempt !== undefined) costs?.finish(attempt, outcome, response?.usage);
+        if (attempt !== undefined) costs?.finish(attempt, outcome, response?.usage, diagnostic);
       }
     },
   };

@@ -705,6 +705,10 @@ export function openStorage(path: string, timeout = 5000): Database.Database {
         installTezAlerts(db);
         db.pragma('user_version = 11');
       }
+      // Auxiliary diagnostics: keep the managed schema compatible with rolling back the image.
+      db.exec(`CREATE TABLE IF NOT EXISTS parse_job_traces (
+        job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, trace TEXT NOT NULL UNIQUE
+      )`);
       if ((db.pragma('foreign_key_check') as unknown[]).length) throw new Error('Storage contains foreign key violations');
     }).immediate();
     db.pragma('foreign_keys = ON');

@@ -449,8 +449,10 @@ export class TravelStore {
       const token = randomUUID();
       const expires = now + leaseMs;
       this.run("UPDATE jobs SET state='leased',attempts=attempts+1,charged=charged+1,token=?,expires=? WHERE id=?", token, expires, row.id);
+      const traceId = kind === 'parse' ? (this.get<{ trace: string }>('SELECT trace FROM parse_job_traces WHERE job=?', row.id)
+        ?? this.get<{ trace: string }>('INSERT INTO parse_job_traces(job,trace) VALUES (?,?) RETURNING trace', row.id, randomUUID()))!.trace : undefined;
       return { id: row.id, kind, token, expiresAt: iso(expires), attempts: row.attempts + 1, chargedAttempt: row.charged + 1,
-        payload: decode<JobPayloads[K]>(row.payload) } as JobClaim<K>;
+        payload: decode<JobPayloads[K]>(row.payload), ...(traceId ? { traceId } : {}) } as JobClaim<K>;
     });
   }
 

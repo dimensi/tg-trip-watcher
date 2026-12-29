@@ -43,7 +43,8 @@ export type JobKind = keyof JobPayloads;
 export interface ClaimJobOptions { leaseMs?: number; parserVersion?: string }
 export interface JobFence { id: string; token: string }
 export type JobClaim<K extends JobKind = JobKind> = {
-  [Kind in K]: JobFence & { kind: Kind; expiresAt: string; attempts: number; chargedAttempt: number; payload: JobPayloads[Kind] }
+  [Kind in K]: JobFence & { kind: Kind; expiresAt: string; attempts: number; chargedAttempt: number;
+    payload: JobPayloads[Kind]; traceId?: string }
 }[K];
 
 export type ProjectionDisposition =

@@ -59,7 +59,8 @@ export function sqliteTravelStore(storage: SQLiteStore): TravelStore {
         if (!job) return undefined;
         const message = storage.getMessage(job.payload.revisionKey);
         if (!message) throw new Error('Parse job has no inbox revision');
-        return { ...lease(job), kind, message, parserVersion: job.payload.parserVersion };
+        return { ...lease(job), kind, message, parserVersion: job.payload.parserVersion,
+          ...(job.traceId ? { trace: { id: job.traceId, attempt: job.attempts } } : {}) };
       }
       if (kind === 'project') {
         // Committed structured results can have a separate version from the installed text parser.

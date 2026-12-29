@@ -88,4 +88,19 @@ restarts, and a new Moscow day starts a fresh budget. This is a local safeguard,
 not a provider billing limit: other clients and usage before tracking are not
 included, and estimates depend on the request and published rates.
 
+For new whole-post calls the private ledger stores `post_job` (an opaque random
+job ID), `post_try` (the claim number, including earlier local claims),
+`post_build` (the release SHA), and `post_detail`. The detail is either the
+accepted/rejected counts, dropped-field count and a histogram of rejection
+codes, or a fixed decoder issue code. A missing detail is not a valid decode.
+No text, excerpts, raw errors, responses, or Telegram identifiers are added.
+Existing entries are not backfilled.
+
+For a read-only audit, join `openai_attempts.post_job` to
+`tours.db:parse_job_traces.trace`, then `parse_job_traces.job` to `jobs.id`.
+The job's payload links to its saved parse and projection. The job state is
+the latest state, not a retry log. Rejected candidates (including duplicates)
+are not a count of real offers or missed alerts; check projection, matching
+and delivery separately.
+
 [OpenAI pricing](https://developers.openai.com/api/docs/pricing)

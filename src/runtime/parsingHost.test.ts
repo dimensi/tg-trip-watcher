@@ -14,6 +14,7 @@ import { resolvesEvidenceLocator, sourceRevisionKey, type ParseResult,
 import { entityFreeInlineLinks } from '../domain/inlineLinks';
 import { coherePin } from '../llm/cohere';
 import { STAGE1_PARSER_VERSION } from '../parser/stage1';
+import { openOpenAiCosts } from '../reports/openAiCosts';
 import { stableJson } from '../storage/identity';
 import { TravelStore } from '../storage';
 import { normalizeTelegramMessage } from '../telegram/sourceMessage';
@@ -69,6 +70,7 @@ async function until(check: () => boolean) {
 
 async function openHost(t: TestContext, ports: Ports, {
   history = [], difference, matching = {}, parser = ports.parsing.parser, searchAi, savedSearch,
+  initialNow = Math.max(Date.now() + 5_000, Date.parse('2026-12-15')),
 }: {
   history?: Api.Message[];
   difference?: Api.Message;
@@ -76,6 +78,7 @@ async function openHost(t: TestContext, ports: Ports, {
   parser?: HostOptions['parsing']['parser'];
   searchAi?: HostOptions['searchAi'];
   savedSearch?: SearchProfile;
+  initialNow?: number;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'parse-host-'));
   const databasePath = join(dir, 'store.sqlite');
@@ -88,7 +91,7 @@ async function openHost(t: TestContext, ports: Ports, {
   const sends: { chat_id: string | number; text: string }[] = [];
   const calls: RawSourceMessage[] = [];
   const channelId = returnBigInt(17);
-  let now = Math.max(Date.now() + 5_000, Date.parse('2026-12-15'));
+  let now = initialNow;
   const client = {
     floodSleepThreshold: 60,
     addEventHandler(handler: (update: unknown) => void) { handlers.add(handler); },
@@ -401,6 +404,14 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   const { readProductionPricing } = await import('./productionPricing');
   const { newProfile } = await import('../bot/ux/profile');
   const ports = createStage1HostPorts();
+  const costDir = mkdtempSync(join(tmpdir(), 'whole-post-cost-'));
+  const costsPath = join(costDir, 'usage.sqlite');
+  const legacy = new Database(costsPath);
+  legacy.exec(`CREATE TABLE openai_attempts (id INTEGER PRIMARY KEY, started INTEGER NOT NULL,
+    outcome TEXT NOT NULL, input INTEGER, cached INTEGER, output INTEGER, nanos INTEGER);
+    INSERT INTO openai_attempts VALUES (1,0,'invalid',340,100,200,163500)`);
+  legacy.close();
+  const costs = openOpenAiCosts(costsPath);
   let attempts = 0;
   let fallbackCalls = 0;
   let skipLocal = false;
@@ -414,8 +425,9 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   const savedSearch = { ...profile('saved-search', 1, 0, { destinationIds: ['TH'] }),
     notifications: { timeZone: 'UTC', mode: { kind: 'off' as const } } };
   ai.set(String(chat.id), savedSearch.id, ['TH'], ['Пхукет']);
-  const response = (offers: unknown[]) => ({ choices: [{ finish_reason: 'stop',
-    message: { content: JSON.stringify({ offers }) } }] } as Awaited<ReturnType<ReturnType<typeof import('./wholePost').openAiWholePostTransport>>>);
+  const modelContent = (content: string) => ({ choices: [{ finish_reason: 'stop',
+    message: { content } }] } as Awaited<ReturnType<ReturnType<typeof import('./wholePost').openAiWholePostTransport>>>);
+  const response = (offers: unknown[]) => modelContent(JSON.stringify({ offers }));
   const parser = wholePostParser({ ...ports.parsing.parser, async parse() {
     fallbackCalls++;
     throw new Error('Approved posts must use the whole-post model');
@@ -425,6 +437,14 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     assert.equal(request.response_format?.type, 'json_schema');
     assert.doesNotMatch(JSON.stringify(request.messages), /https:\/\//u);
     if (++attempts === 1) throw new Error('Synthetic provider failure');
+    if (attempts === 2) return modelContent('private-fixture-invalid-json');
+    if (attempts === 3) {
+      const ungrounded = { first: 'T1', last: 'T1', tripType: 'package', origin: null, destination: null,
+        start: null, end: null, nights: null, link: null,
+        price: { line: 'T1', excerpt: 'private-fixture-price', kind: 'exact', currency: 'RUB',
+          amount: '50000', maximum: null, basis: 'unknown' } };
+      return response([ungrounded, { ...ungrounded, last: 'T99' }]);
+    }
     const input = JSON.stringify(request.messages[1]);
     if (input.includes('Шарджа')) {
       const fact = <T,>(line: string, excerpt: string, value: T) => ({ line, excerpt, value });
@@ -494,11 +514,13 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
           currency: 'RUB', basis: 'person' }, link: '[L1]' },
       { first: 'C10', price: 'hallucinated' },
     ]);
-  }, undefined, { test: () => skipLocal, local: { version: ports.stage1.version,
+  }, costs, { test: () => skipLocal, local: { version: ports.stage1.version,
     parse: async (message, { signal }) => ports.stage1.parse(message, { signal, modelState: 'opt-in-required',
       modelPreviouslyAvailable: false }) } });
-  const f = await openHost(t, ports, { parser, matching: readProductionPricing(undefined, () => undefined), searchAi, savedSearch });
+  const f = await openHost(t, ports, { parser, matching: readProductionPricing(undefined, () => undefined), searchAi, savedSearch,
+    initialNow: Date.parse('2026-12-15T12:00:00Z') });
   t.after(() => ai.close());
+  t.after(() => { costs.close(); rmSync(costDir, { recursive: true, force: true }); });
   await until(() => replayTicks > 0);
   assert.equal(replayAttempts, 0);
   assert.equal(ai.shouldSkip('Анталья'), true);
@@ -506,9 +528,12 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   const family = profile('thai-family', 2, 1, { ...defaults.hard, destinationIds: ['TH'] });
   f.add({ ...family, notifications: defaults.notifications, showPotentialOffers: defaults.showPotentialOffers });
   f.live(telegram(37, 'Тур в Паттайю из Петербурга\n29 декабря, обратно 5 января, 7 ночей\nот 98 347 ₽ с человека\nhttps://book.example/thai'));
-  await until(() => f.rows("SELECT id FROM jobs WHERE kind='parse' AND state='pending' AND reason='provider'").length === 1);
-  assert.equal(f.results().length, 0);
-  f.advance();
+  for (const [i, reason] of ['provider', 'provider', 'parser-degraded'].entries()) {
+    await until(() => f.rows(`SELECT id FROM jobs WHERE kind='parse' AND state='pending' AND reason=?
+      AND attempts=${i + 1}`, reason).length === 1);
+    assert.equal(f.results().length, 0);
+    f.advance();
+  }
   await until(() => f.results().length === 1);
   const [stored] = f.results();
   const [candidate] = stored.candidates;
@@ -524,7 +549,28 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   assert.match(f.sends[0].text, /98347 RUB/u);
   assert.match(f.sends[0].text, /с человека/u);
   assert.equal(fallbackCalls, 0);
-  assert.equal(attempts, 2);
+  assert.equal(attempts, 4);
+  const [job] = f.rows<{ trace: string; state: string; token: null }>(
+    'SELECT trace,state,token FROM parse_job_traces JOIN jobs ON jobs.id=parse_job_traces.job');
+  assert.equal(job.state, 'done');
+  assert.equal(job.token, null);
+  assert.match(job.trace, /^[0-9a-f-]{36}$/u);
+  const ledger = new Database(costsPath, { readonly: true });
+  const recorded = ledger.prepare('SELECT post_job,post_try,outcome,post_detail FROM openai_attempts WHERE id>1 ORDER BY id').all();
+  const historical = ledger.prepare(`SELECT outcome, input, cached, output, nanos, model, reserve,
+    post_job, post_try, post_build, post_detail FROM openai_attempts WHERE id=1`).get();
+  ledger.close();
+  assert.deepEqual(historical, { outcome: 'invalid', input: 340, cached: 100, output: 200, nanos: 163500,
+    model: 'gpt-4o-mini', reserve: 0, post_job: null, post_try: null, post_build: null, post_detail: null });
+  assert.deepEqual(recorded, [
+    { post_job: job.trace, post_try: 1, outcome: 'failed', post_detail: null },
+    { post_job: job.trace, post_try: 2, outcome: 'invalid',
+      post_detail: '{"issue":"invalid-json"}' },
+    { post_job: job.trace, post_try: 3, outcome: 'invalid',
+      post_detail: '{"accepted":0,"rejected":2,"lostFields":1,"reasons":{"line-range":1,"no-grounded-core":1}}' },
+    { post_job: job.trace, post_try: 4, outcome: 'invalid',
+      post_detail: '{"accepted":1,"rejected":1,"lostFields":0,"reasons":{"row-shape":1}}' },
+  ]);
   f.live(telegram(38, 'ОАЭ (Шарджа), отель Ocean View, трансфер в Дубай\nВылет в январе на неделю, вариант 15.01.2027\nот 33300₽ на чел.\nНеизвестныйкурорт\nТрансфер в аэропорт Шарджа'));
   await until(() => f.results().some(result => result.revision.post.messageId === '38'));
   const sharjah = f.results().find(result => result.revision.post.messageId === '38')!.candidates;
@@ -569,7 +615,7 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
       assert.equal(terms.quote?.basis.kind, basis);
     }
   }
-  assert.equal(attempts, 5);
+  assert.equal(attempts, 7);
   skipLocal = false;
   const db = f.openStore();
   try {
@@ -580,7 +626,7 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     await until(() => f.rows('SELECT parser FROM projections WHERE parser=?', WHOLE_POST_VERSION).length === 5);
     assert.equal(db.replayKeywordSkipped(msg => msg.revision.post.messageId === '51'), 0);
   } finally { db.close(); }
-  assert.equal(attempts, 6);
+  assert.equal(attempts, 8);
 
   const hard = { originIds: ['LED'], destinationIds: ['TH'], nights: { min: 14, max: 14 },
     maxFlightStops: 0, minCheckedBags: 1, minHotelStars: 5, totalBudget: { amount: '350000', currency: 'RUB' } };

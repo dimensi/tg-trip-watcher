@@ -15,9 +15,14 @@ export type ParseResponse =
   | { status: 'retry'; reason: ParseRetryReason; retryAfterMs?: number }
   | { status: 'invalid-output' | 'terminal-failure' };
 
+export interface ParseTrace {
+  id: string;
+  attempt: number;
+}
+
 export interface RevisionParser {
   readonly version: string;
-  parse(message: RawSourceMessage, context: { signal: AbortSignal }): Promise<ParseResponse>;
+  parse(message: RawSourceMessage, context: { signal: AbortSignal; trace?: ParseTrace }): Promise<ParseResponse>;
 }
 
 export interface Lease {
@@ -29,7 +34,7 @@ export interface Lease {
 }
 
 export type Work =
-  | { kind: 'parse'; message: RawSourceMessage; parserVersion: string }
+  | { kind: 'parse'; message: RawSourceMessage; parserVersion: string; trace?: ParseTrace }
   | { kind: 'project'; result: ReadyParse; snapshotFence: string; revisions: readonly SourceRevision[];
     raw: readonly RawSourceMessage[] }
   | { kind: 'evaluate'; snapshotFence: string; input: EvaluationInput };

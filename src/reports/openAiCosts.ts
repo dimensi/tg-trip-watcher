@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import type { ChatCompletion } from 'openai/resources/chat/completions';
 import { aiModel, aiReserve } from '../runtime/aiModel';
+import type { ParseTrace } from '../services/travelPorts';
 
 const day = 86_400_000;
 const moscow = 3 * 3_600_000;
@@ -10,6 +11,11 @@ type Outcome = 'ok' | 'invalid' | 'failed';
 type Totals = { requests: number; unknown: number; failed: number; invalid: number; input: number;
   cached: number; output: number; nanos: number };
 type Kind = 'dialogue' | 'keywords' | 'relevance' | 'post' | 'hotel';
+export type WholePostRejection = 'row-shape' | 'line-range' | 'struck-offer' | 'no-grounded-core' | 'duplicate' | 'candidate-schema';
+export type WholePostDecodeIssue = 'incomplete' | 'refused' | 'invalid-json' | 'invalid-envelope' | 'decoder-error';
+export type WholePostDiagnostic = { issue: WholePostDecodeIssue } | {
+  accepted: number; rejected: number; lostFields: number; reasons: Partial<Record<WholePostRejection, number>>;
+};
 // One Responses web_search invocation per hotel lookup, in addition to token usage.
 const webSearchNanos = 10_000_000;
 export class AiBudgetExceeded extends Error {
@@ -31,6 +37,7 @@ export function openOpenAiCosts(path: string, clock = Date.now) {
         ['kind', "TEXT NOT NULL DEFAULT 'post'"], ['model', "TEXT NOT NULL DEFAULT 'gpt-4o-mini'"],
         ['reserve', 'INTEGER NOT NULL DEFAULT 0'], ['input_rate', 'INTEGER NOT NULL DEFAULT 150'],
         ['cached_rate', 'INTEGER NOT NULL DEFAULT 75'], ['output_rate', 'INTEGER NOT NULL DEFAULT 600'],
+        ['post_job', 'TEXT'], ['post_try', 'INTEGER'], ['post_build', 'TEXT'], ['post_detail', 'TEXT'],
       ]) if (!columns.has(name)) db.exec(`ALTER TABLE openai_attempts ADD COLUMN ${name} ${definition}`);
     }).immediate();
     db.prepare('INSERT OR IGNORE INTO openai_tracking VALUES (1,?)').run(clock());
@@ -46,19 +53,25 @@ export function openOpenAiCosts(path: string, clock = Date.now) {
     throw new Error('Invalid TRIP_OPENAI_DAILY_USD');
   }
   const limit = Math.round(dollars * 1e9);
-  const insert = db.prepare("INSERT INTO openai_attempts(started,outcome,kind,model,reserve,input_rate,cached_rate,output_rate) VALUES (?,'pending',?,?,?,?,?,?)");
+  const release = process.env.TRIP_BUILD_REVISION ?? '';
+  const build = /^[a-f0-9]{40}$/u.test(release) ? release : null;
+  const insert = db.prepare(`INSERT INTO openai_attempts
+    (started,outcome,kind,model,reserve,input_rate,cached_rate,output_rate,post_job,post_try,post_build)
+    VALUES (?,'pending',?,?,?,?,?,?,?,?,?)`);
   const spent = db.prepare('SELECT coalesce(sum(coalesce(nanos,reserve)),0) FROM openai_attempts WHERE started>=? AND started<?').pluck();
   const hotelAttempts = db.prepare("SELECT count(*) FROM openai_attempts WHERE kind='hotel' AND started>=? AND started<?").pluck();
-  const begin = db.transaction((kind: Kind, reserve: number) => {
+  const begin = db.transaction((kind: Kind, reserve: number, trace?: ParseTrace) => {
     const now = clock(), start = dayStart(now);
     if (kind === 'hotel') {
       if (Number(hotelAttempts.get(start, start + day)) >= 5) throw new AiBudgetExceeded();
       reserve += webSearchNanos;
     }
     if ((spent.get(start, start + day) as number) + reserve > limit) throw new AiBudgetExceeded();
-    return insert.run(now, kind, aiModel, reserve, aiReserve(1, 0), aiReserve(1, 0, 1), aiReserve(0, 1)).lastInsertRowid;
+    return insert.run(now, kind, aiModel, reserve, aiReserve(1, 0), aiReserve(1, 0, 1), aiReserve(0, 1),
+      kind === 'post' ? trace?.id ?? null : null, kind === 'post' ? trace?.attempt ?? null : null,
+      kind === 'post' ? build : null).lastInsertRowid;
   });
-  const finish = db.prepare("UPDATE openai_attempts SET outcome=?,input=?,cached=?,output=?,nanos=? WHERE id=? AND outcome='pending'");
+  const finish = db.prepare("UPDATE openai_attempts SET outcome=?,input=?,cached=?,output=?,nanos=?,post_detail=? WHERE id=? AND outcome='pending'");
   const rates = db.prepare('SELECT kind, input_rate, cached_rate, output_rate FROM openai_attempts WHERE id=?');
   const aggregate = db.prepare(`SELECT count(*) requests, count(*)-count(nanos) unknown, count(CASE WHEN outcome='failed' THEN 1 END) failed,
     count(CASE WHEN outcome='invalid' THEN 1 END) invalid, coalesce(sum(input),0) input, coalesce(sum(cached),0) cached,
@@ -79,21 +92,22 @@ export function openOpenAiCosts(path: string, clock = Date.now) {
   const heading = 'OpenAI · оценка расходов в USD по данным API. Другие провайдеры не включены.';
   return {
     firstMorning: dayStart(started) + day + 9 * 3_600_000,
-    begin(kind: Kind = 'post', reserveNanos = aiReserve(16_000, 2000)) {
+    begin(kind: Kind = 'post', reserveNanos = aiReserve(16_000, 2000), trace?: ParseTrace) {
       if (!Number.isSafeInteger(reserveNanos) || reserveNanos < 0) throw new Error('Invalid OpenAI reservation');
-      return begin.immediate(kind, reserveNanos);
+      return begin.immediate(kind, reserveNanos, trace);
     },
-    finish(id: number | bigint, outcome: Outcome, usage?: ChatCompletion['usage']) {
+    finish(id: number | bigint, outcome: Outcome, usage?: ChatCompletion['usage'], diagnostic?: WholePostDiagnostic) {
       const input = usage?.prompt_tokens, output = usage?.completion_tokens, cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
+      const detail = diagnostic ? JSON.stringify(diagnostic) : null;
       if (input === undefined || output === undefined || ![input, output, cached].every(n => Number.isSafeInteger(n) && n >= 0) || cached > input) {
-        finish.run(outcome, null, null, null, null, id);
+        finish.run(outcome, null, null, null, null, detail, id);
         return;
       }
       const rate = rates.get(id) as { kind: Kind; input_rate: number; cached_rate: number; output_rate: number } | undefined;
       if (!rate) return;
       finish.run(outcome, input, cached, output,
         (input - cached) * rate.input_rate + cached * rate.cached_rate + output * rate.output_rate
-          + (rate.kind === 'hotel' ? webSearchNanos : 0), id);
+          + (rate.kind === 'hotel' ? webSearchNanos : 0), detail, id);
     },
     summary(now = clock()) {
       const today = dayStart(now);

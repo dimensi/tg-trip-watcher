@@ -57,6 +57,7 @@ jobs:
             *) exit 1 ;;
           esac
           sh scripts/check-docker.sh tg-trip-watcher:release-check \
+            --build-arg "TRIP_BUILD_REVISION=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA"
 

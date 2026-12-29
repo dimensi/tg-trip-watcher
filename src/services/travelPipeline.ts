@@ -344,7 +344,7 @@ export class TravelPipeline {
   private async parse(claim: WorkClaim & Extract<Work, { kind: 'parse' }>, controller: AbortController): Promise<WorkDisposition> {
     if (claim.parserVersion !== this.parserVersion) return this.workRetry(claim, 'worker-error');
     const operation = await this.runProvider('parse', controller.signal, this.options.parseTimeoutMs,
-      (signal) => this.deps.parser.parse(structuredClone(claim.message), { signal }));
+      (signal) => this.deps.parser.parse(structuredClone(claim.message), { signal, trace: claim.trace }));
     if (operation.status !== 'response') return this.workRetry(claim, operation.status === 'timeout' ? 'timeout' : 'provider');
     const envelope = parseEnvelope.safeParse(operation.value);
     if (!envelope.success) return { status: 'dead', reason: 'invalid-output' };

@@ -423,12 +423,32 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
     ai.replayChanged(relevant => { replayAttempts++; replay(relevant); });
     replayTicks++;
   } };
-  const savedSearch = { ...profile('saved-search', 1, 0, { destinationIds: ['TH'] }),
+  const savedSearch = { ...profile('saved-search', 1, 0, { originIds: ['LED'], destinationIds: ['TH'] }),
     notifications: { timeZone: 'UTC', mode: { kind: 'off' as const } } };
   ai.set(String(chat.id), savedSearch.id, ['TH'], ['Пхукет']);
   const modelContent = (content: string) => ({ choices: [{ finish_reason: 'stop',
     message: { content } }] } as Awaited<ReturnType<ReturnType<typeof import('./wholePost').openAiWholePostTransport>>>);
   const response = (offers: unknown[]) => modelContent(JSON.stringify({ offers }));
+  for (const [route, excerpt, originId] of [
+    ['СПб → Пхукет', 'СПб', 'LED'],
+    ['🛫 Пулково — Пхукет', 'Пулково', 'LED'],
+    ['Пхукет. Старт: Питер', 'Питер', 'LED'],
+    ['Пхукет, трансфер из СПб', 'СПб', undefined],
+    ['Пхукет. Прилёт в СПб', 'СПб', undefined],
+    ['Пхукет из Москвы', 'СПб', undefined],
+    ['Пхукет, без перелёта', 'СПб', undefined],
+    ['Пхукет. Юпитер', 'Питер', undefined],
+  ] as const) {
+    const raw = manual(99, route);
+    const [candidate] = decodeWholePost(raw, prepareWholePost(raw), response([{
+      first: 'T1', last: 'T1', tripType: 'package', start: null, end: null, nights: null, price: null, link: null,
+      origin: { line: 'T1', excerpt, value: 'Санкт-Петербург' },
+      destination: { line: 'T1', excerpt: 'Пхукет', value: 'Пхукет' },
+    }])).candidates;
+    assert.equal(candidate.terms.originId, originId, route);
+    assert.equal(candidate.terms.originAirport, excerpt === 'Пулково' ? 'LED' : undefined);
+    assert.equal(candidate.terms.destinationId, 'HKT');
+  }
   for (const [destination, destinationId, tags, printed, originId] of [
     ['Хургада', 'HRG', '#Новый_Год #СПб', 'СПб', 'LED'],
     ['Пхукет', 'HKT', '#Новый_Год #СПб', 'СПб', 'LED'],
@@ -568,7 +588,7 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   await until(() => replayTicks > 0);
   assert.equal(replayAttempts, 0);
   assert.equal(ai.shouldSkip('Анталья'), true);
-  assert.equal(ai.shouldSkip('Хургада, 6 ночей\nВылет из: #Новый_Год #СПб'), true);
+  assert.equal(ai.shouldSkip('Хургада, 6 ночей\nВылет из: #Новый_Год #СПб'), false);
   assert.equal(ai.shouldSkip('Пхукет, 6 ночей\nВылет из: #Новый_Год #СПб'), false);
   const defaults = newProfile().value.profile;
   const family = profile('thai-family', 2, 1, { ...defaults.hard, destinationIds: ['TH'] });

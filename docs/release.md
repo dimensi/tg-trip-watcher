@@ -34,8 +34,12 @@ evidence, and child pricing appears only when the source supports it.
 
 With AI enabled, Telegram and Mini App send search descriptions and previous
 criteria (not stored traveler records) to the model. Each turn proposes a draft;
-only confirmation saves it. Approved channel posts are filtered locally against
-literal keywords. The evaluation worker checks each surviving variant against
+only confirmation saves it. Approved channel posts are shortlisted locally by
+literal aliases for **either** end of an enabled route. A departure city alone
+can trigger extraction, as can a resort without an origin. Aliases are never
+executed as patterns and cannot themselves satisfy a required route. The model
+assigns roles; the parser verifies the cited source text, and an unambiguous
+tagged departure field can supply a missing origin. The evaluation worker checks each surviving variant against
 mandatory and preferred wishes, using only the masked variant and route evidence.
 Decisions are cached by source revision, variant, criteria, prompt and model.
 Changing only notification settings

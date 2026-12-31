@@ -70,6 +70,36 @@ test('known geographic mismatch skips paid extraction, unknown and broad searche
     assert.equal(relevant(saved('Анталья', '-10017')), false);
     assert.equal(relevant(saved('Пхукет', '-10017')), false);
   });
+
+  let generated = 0;
+  const routes = openSearchAi(':memory:', async request => {
+    generated++;
+    assert.equal(request.messages[1].content, '["LED"]');
+    assert.match(String(request.messages[0].content), /departure cities/);
+    return reply({ keywords: ['Северная столица', '.*', '(a+)+$'] });
+  }, undefined, () => true);
+  t.after(() => routes.close());
+  const route = { ...first, origins: ['LED'], destinations: ['HKT'], terms: ['Пхукет'] };
+  routes.setActive(() => [route, { ...route, id: 'another' }]);
+  for (const text of ['Хургада, вылет из: #Новый_Год #СПб', 'Питер → Хургада', 'из Санкт_Петербурга',
+    'Санкт‑Петербург', 'Старт: Пулково', 'LED → HRG', 'Пхукет без перелёта', 'Ката', 'Karon', 'Патонг']) {
+    assert.equal(routes.shouldSkip(text), false, text);
+  }
+  assert.equal(routes.shouldSkip('Северная столица → Хургада'), true);
+  await Promise.all([routes.sync(), routes.sync()]);
+  await routes.sync();
+  assert.equal(generated, 1);
+  assert.equal(routes.shouldSkip('Северная столица → Хургада'), false);
+  assert.equal(routes.shouldSkip('Юпитер, Хургада, вылет из Москвы'), true);
+  assert.equal(routes.shouldSkip('Только Москва → Хургада'), true);
+  routes.replayChanged(() => assert.fail('Generating aliases must not replay history on startup'));
+  assert.deepEqual(routes.get(route.owner, route.id, route.destinations, route.terms), ['пхукет']);
+  route.origins = ['MOW'];
+  assert.equal(routes.shouldSkip('Северная столица → Хургада'), true);
+  routes.replayChanged(relevant => {
+    assert.equal(relevant(saved('Хургада, вылет Шереметьево SVO', '-10017')), true);
+    assert.equal(relevant(saved('Хургада, вылет СПб', '-10017')), false);
+  });
 });
 
 const now = new Date('2026-12-15T12:00:00Z');

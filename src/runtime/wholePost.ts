@@ -48,6 +48,7 @@ const instruction = [
   'first and last are existing line IDs delimiting this variant, including its own booking link; line IDs are the keys (T1, C1 etc).',
   'Give every non-null field a line ID and brief verbatim excerpt from that line. Only origin/destination/dates/nights may cite a shared header.',
   'For origin/destination, value is the place name as printed (no labels or hashtags). For start/end, value is ISO using publishedAt local date.',
+  'Determine route roles from meaning, not word order. Cite the exact printed city or airport, including inflection. «СПб → Пхукет», «Старт: Питер», «вылет из: #Новый_Год #СПб» give an origin. Transfers, excursions, arrival, return legs, agency contacts and unrelated hashtags are not outbound departure evidence. If missing or ambiguous use null.',
   'A package heading like «Азия для Петербурга на прямых рейсах» gives the departure city. «Вылет 15 декабря» gives a departure.',
   'Dates: package departure and explicit return, flight departure/return, hotel check-in/out. Do not call a stay end a return flight.',
   'Nights: value is the written integer. Price: use digit strings without separators except decimal dot, ISO currency, exact/from/range, and the original unit.',
@@ -236,6 +237,37 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
       return reason ? { state: 'derived' as const, reason, locators: [locator] }
         : { state: 'observed' as const, locators: [locator] };
     }
+    // The model assigns the role. Only an actual place inside its cited excerpt
+    // can establish the route; never search the rest of the post for a substitute.
+    function routeQuote(raw: z.infer<typeof value>, key: 'origin' | 'destination') {
+      const cited = fact(raw)?.locators[0];
+      if (!cited || cited.kind !== 'text') return;
+      if (cited.field !== head.field || cited.span.end > field.offset(tip.start + tip.text.length)) return;
+      const source = message[cited.field]!;
+      const sample = source.slice(cited.span.start, cited.span.end);
+      const name = raw.value.replace(/^#/u, '').trim();
+      const selected = (/^[^()]+\(([^()]+)\)$/u.exec(name)?.[1] ?? name).trim();
+      const expected = normalizeStage1Geo(selected.replaceAll('_', ' '), 'route');
+      const words = [...sample.matchAll(/[\p{L}\p{M}\d_'-]+/gu)];
+      for (const [i, word] of words.entries()) {
+        for (const lastWord of words.slice(i, i + 4).reverse()) {
+          const start = cited.span.start + word.index;
+          const end = cited.span.start + lastWord.index + lastWord[0].length;
+          const printed = source.slice(start, end);
+          if (!/^[\p{L}][\p{L}\p{M} _'-]*$/u.test(printed)
+            || /[\p{L}\p{M}\d_]/u.test(source[start - 1] ?? '') || /[\p{L}\p{M}\d_]/u.test(source[end] ?? '')) continue;
+          const observed = normalizeStage1Geo(printed.replaceAll('_', ' '), 'route');
+          if (expected ? expected.id !== observed?.id : printed.toLowerCase() !== selected.toLowerCase()) continue;
+          const before = source.slice(Math.max(0, start - 100), start).split(/[\n,;|•]/u).at(-1)!;
+          if (/(?:трансфер|экскурси|офис|контакт)/iu.test(before)
+            || key === 'origin' && (/(?:обратн|прил[её]т)/iu.test(before) || /(?:^|\s)(?:в|на|куда)\s*:?\s*#?$/iu.test(before))
+            || key === 'destination' && /(?:^|\s)(?:из|откуда)\s*:?\s*#?$/iu.test(before)) continue;
+          const proof = evidence(cited.field, start, end);
+          if (proof) return { id: observed?.id ?? printed, airport: observed?.airport, proof };
+        }
+      }
+      return undefined;
+    }
     const head = lines.get(data.first)!;
     const field = prepared.fields[head.field];
     const tip = lines.get(data.last)!;
@@ -280,8 +312,7 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
       }) : [];
     for (const key of ['origin', 'destination'] as const) {
       const geo = value.safeParse(key === 'origin' && data.origin == null && audience.length === 1 ? audience[0] : data[key]);
-      const name = geo.success && geo.data.value.replace(/^#/u, '');
-      const place = name && normalizeStage1Geo(name, 'route');
+      const place = geo.success && routeQuote(geo.data, key);
       if (key === 'origin' && data.tripType !== 'hotel') {
         const tagged = [...lines].flatMap(([id, line]) => allowed(id, true) && order.indexOf(id) <= last
           ? taggedDepartureCities(line.text).map(city => ({ line, city })) : []);
@@ -292,52 +323,15 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
           if (tagged.length !== 1 || !proof || (place && place.id !== city.id)) { lostFields++; continue; }
           terms.originId = city.id;
           facts.originId = proof;
+          if (place && place.airport) { terms.originAirport = place.airport; facts.originAirport = place.proof; }
           continue;
         }
       }
-      if (!geo.success || !name) { if (data[key] != null) lostFields++; continue; }
-      if (!place) {
-        const combined = /^([^()]+)\s*\(([^()]+)\)$/u.exec(name);
-        const selected = combined ? combined[2].trim() : name.trim();
-        const selectedPlace = normalizeStage1Geo(selected, 'route');
-        const fullProof = fact(geo.data);
-        const proof = fullProof && geo.data.excerpt.toLocaleLowerCase().includes(name.toLocaleLowerCase())
-          && fact({ ...geo.data, excerpt: selected });
-        if (!proof || !/^[\p{L}][\p{L}\p{M}\s'-]*$/u.test(selected)) { lostFields++; continue; }
-        const city = key === 'origin' ? 'originId' : 'destinationId';
-        const locator = proof.locators[0];
-        const printed = (message[locator.field] ?? '').slice(locator.span.start, locator.span.end);
-        terms[city] = selectedPlace?.id ?? printed; facts[city] = proof;
-        continue;
-      }
-      const possible = [geo.data.line, ...order.filter(id => id !== geo.data.line)].flatMap(id => {
-        const line = lines.get(id);
-        if (!line || !allowed(id, true)) return [];
-        const tokens = [...line.text.matchAll(/[\p{L}]+(?:-[\p{L}]+)*/gu)];
-        const hits = tokens.flatMap((token, i) => tokens.slice(i, i + 3).flatMap(lastWord => {
-          const candidate = line.text.slice(token.index, lastWord.index + lastWord[0].length);
-          const local = normalizeStage1Geo(candidate, 'route');
-          if (local?.id !== place.id || local.airport !== place.airport) return [];
-          const left = line.text.slice(0, token.index);
-          if (left.endsWith('#') && /^[\p{M}\d_]/u.test(line.text.slice(token.index + candidate.length))) return [];
-          const origin = /(?:^|\s)(?:из|откуда)\s*:?\s*#?$/iu.test(left)
-            || audience.some(item => item.line === id && item.value.toLowerCase() === candidate.toLowerCase());
-          const heading = !/[\p{L}\p{N}]/u.test(left) || /(?:^|\s)(?:в|на)\s+#?$/iu.test(left);
-          if (key === 'origin' && !origin || key === 'destination' && (origin
-            || (order.indexOf(id) < first || order.indexOf(id) > last) && !heading)) return [];
-          const field = prepared.fields[line.field];
-          const proof = evidence(line.field, field.offset(line.start + token.index),
-            field.offset(line.start + lastWord.index + lastWord[0].length));
-          return proof ? [{ id, proof }] : [];
-        }));
-        return hits;
-      });
-      const proof = possible.find(item => item.id === geo.data.line)?.proof ?? (possible.length === 1 ? possible[0].proof : undefined);
-      if (!proof) { lostFields++; continue; }
+      if (!place) { if (data[key] != null) lostFields++; continue; }
       const city = key === 'origin' ? 'originId' : 'destinationId';
       const airport = key === 'origin' ? 'originAirport' : 'destinationAirport';
-      terms[city] = place.id; facts[city] = proof;
-      if (place.airport) { terms[airport] = place.airport; facts[airport] = proof; }
+      terms[city] = place.id; facts[city] = place.proof;
+      if (place.airport) { terms[airport] = place.airport; facts[airport] = place.proof; }
     }
     for (const key of ['hotelName', 'stayArea', 'stayCountry', 'stayRegion'] as const) {
       if (data[key] == null) continue;

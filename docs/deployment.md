@@ -56,8 +56,9 @@ Telegram chat menu button when disabling the app, restore that chat's
 Search keywords and their skipped-post counter are stored in
 `search-assistant.sqlite` in the existing data volume. Daily report schedules,
 profile settings, and the separate OpenAI usage ledger stay in the same
-backup boundary. Automatic keyword generation passes only recognized
-destination codes to the configured OpenAI model. When OpenAI is configured,
+backup boundary. Background alias generation sends only recognized route codes
+to OpenAI. Departure aliases have a separate cache shared by searches with the
+same origins; they never replace the owner's destination keywords. When OpenAI is configured,
 the bound owner can request a draft directly from the bot or Mini App. The
 assistant sends the description after removing recognized birth-date details;
 the owner confirms the draft before anything is saved. This does not grant

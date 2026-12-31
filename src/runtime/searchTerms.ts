@@ -2,7 +2,7 @@ import { stage1DateToken } from '../parser/stage1Dates';
 
 const words = new Intl.Segmenter('ru', { granularity: 'word' });
 function tokens(text: string): string[] {
-  return [...words.segment(text.normalize('NFKC').toLowerCase().replaceAll('ё', 'е'))]
+  return [...words.segment(text.normalize('NFKC').toLowerCase().replaceAll('ё', 'е').replace(/[_‐‑–—-]+/gu, ' '))]
     .flatMap(({ segment, isWordLike }) => isWordLike || /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(segment) ? [segment] : []);
 }
 export function cleanKeywords(values: readonly string[]) {

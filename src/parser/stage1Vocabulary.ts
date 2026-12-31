@@ -19,7 +19,7 @@ const countries: Record<string, string> = {
 const countryRegions: Record<string, string> = { CN: 'хайнань|хайнане|хайнаня' };
 const cities: Record<string, string> = {
   MOW: 'москва|москвы|москву|москве|moscow|мск',
-  LED: 'санкт-петербург|санкт-петербурга|петербург|петербурга|питер|питера|спб|st petersburg',
+  LED: 'санкт-петербург|санкт-петербурга|санкт петербург|санкт петербурга|петербург|петербурга|питер|питера|спб|spb|st petersburg|saint petersburg',
   KZN: 'казань|казани|kazan', SVX: 'екатеринбург|екатеринбурга|yekaterinburg',
   KUF: 'самара|самары|самару|samara', OVB: 'новосибирск|новосибирска|novosibirsk',
   IKT: 'иркутск|иркутска|irkutsk', MRV: 'минводы|минвод|минеральные воды|минеральных вод',
@@ -62,6 +62,7 @@ export function normalizeStage1Geo(raw: string, context: 'place' | 'route' | 'ca
   if (context === 'catalog' && name && countryRegions[name]?.split('|').includes(place)) return undefined;
   if (name) return { id: name };
   const code = raw.trim();
+  if (context === 'route' && /^(?:пулково|pulkovo)$/u.test(place)) return { id: 'LED', airport: 'LED' };
   if (context === 'route' && /^[A-Z]{3}$/.test(code) && Object.hasOwn(airports, code)) {
     return { id: airports[code], airport: code };
   }
@@ -79,7 +80,7 @@ export function taggedDepartureCities(text: string) {
   for (const field of text.replace(/[\t\p{Zs}]/gu, ' ').matchAll(fields)) {
     for (const tag of field[1].matchAll(/#([\p{L}\p{M}\d_-]+)/gu)) {
       const name = tag[1].replaceAll('_', ' ');
-      const city = normalizeStage1Geo(name);
+      const city = normalizeStage1Geo(name, 'route');
       if (!city || !Object.hasOwn(cities, city.id)) continue;
       const start = field.indices![1][0] + tag.index + 1;
       result.push({ id: city.id, name, start, end: start + tag[1].length });

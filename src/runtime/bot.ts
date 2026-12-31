@@ -153,6 +153,7 @@ export function createBotRuntimeAttachment<C extends Context>(bot: Bot<C>, optio
         return instance.listProfiles(String(owner)).flatMap(({ profileId, data }) =>
           data.preferences?.enabled === false ? [] : [{
             owner: String(owner), id: profileId, destinations: destinationsOf(data.profile), terms: data.profile.intent?.keywords,
+            origins: data.profile.hard.originIds ?? data.profile.hard.originAirports,
           }]);
       });
       return registered;

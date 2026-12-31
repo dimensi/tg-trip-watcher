@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { isKeywordLocalVersion, sourceRevisionKey, type OfferMatch, type RawSourceMessage } from '../domain';
+import { isKeywordLocalVersion, sourceRevisionKey, type OfferMatch, type RawSourceMessage, type SearchProfile } from '../domain';
 import type { OfferIntelligence } from '../services/travelPorts';
 import { AiBudgetExceeded } from '../reports/openAiCosts';
 import { normalizeStage1Geo } from '../parser/stage1Vocabulary';
 import { aiModel } from './aiModel';
 import type { hotelDistrict } from './hotelDistrict';
-import { matchesKeywords, redactBirth } from './searchTerms';
+import { redactBirth } from './searchTerms';
 import { prepareWholePost } from './wholePost';
 
 const finding = z.strictObject({
@@ -46,7 +46,7 @@ function sameRegion(name: string, region: string) {
 }
 
 export function createRelevance(db: Database.Database, run: Run, authorized: ((m: RawSourceMessage) => boolean) | undefined,
-  keywords: (owner: string, id: string, scope: readonly string[], terms: readonly string[]) => string[],
+  accepts: (owner: string, id: string, profile: SearchProfile, text: string) => boolean,
   lookup?: ReturnType<typeof hotelDistrict>): NonNullable<OfferIntelligence['assess']> {
   db.exec(`CREATE TABLE IF NOT EXISTS relevance (key TEXT PRIMARY KEY, decision TEXT NOT NULL, created INTEGER NOT NULL)`);
   db.prepare('DELETE FROM relevance WHERE created < ?').run(Date.now() - 45 * 86400000);
@@ -61,8 +61,7 @@ export function createRelevance(db: Database.Database, run: Run, authorized: ((m
       || sourceRevisionKey(source.ref.revision) !== sourceRevisionKey(raw.revision)) return [];
     const { places, must, prefer } = intent;
     const scope = places.map(p => [p.country, p.region, p.area].filter(Boolean).join(' / '));
-    const terms = keywords(ownerId, profileId, scope, intent.keywords);
-    if (scope.length && terms.length && !matchesKeywords([raw.text, raw.caption].join('\n'), terms)) return [];
+    if (!accepts(ownerId, profileId, input.profile.profile, [raw.text, raw.caption].join('\n'))) return [];
     const { candidate } = source;
     const bounds = candidate.evidence.tripType?.locators[0];
     if (bounds?.kind !== 'text') return [];

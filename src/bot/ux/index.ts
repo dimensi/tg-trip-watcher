@@ -674,7 +674,7 @@ export function createBotUx<Projection, C extends Context = Context>(ports: BotU
     if (!ai || !saved) return profiles(ctx,actor);
     const owner = String(actor.ownerUserId), destinations = destinationsOf(saved.profile);
     const words = ai.get(owner,id,destinations,saved.profile.intent?.keywords);
-    await screen(ctx,actor,words.length ? words.join(', ') : 'Ключевых слов пока нет. Объявления проходят без этого фильтра.',[
+    await screen(ctx,actor,words.length ? `Слова направления: ${words.join(', ')}\n\nДля разбора достаточно совпадения по направлению или городу вылета. Условия поиска проверяются отдельно.` : 'Ключевых слов пока нет. Объявления проходят без этого фильтра.',[
       [['Сгенерировать', async (c,a) => {
         const generated = await ai.generate(destinations,true);
         if (generated.length) ai.set(owner,id,destinations,generated);

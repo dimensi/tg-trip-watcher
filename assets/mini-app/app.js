@@ -647,8 +647,8 @@ function keywords(saved) {
   generation++;
   const field = el('textarea',{maxlength:2000},saved.keywords.join(', '));
   const act = words => api('action',{kind:'keywords',id:saved.profile.id,words});
-  content.replaceChildren(block('Ключевые слова',display('Слова без учёта регистра, через запятую. Пустой список отключает фильтр для этого поиска.'),
-    el('label',{},'Слова и фразы',field),
+  content.replaceChildren(block('Ключевые слова',display('Для разбора достаточно совпадения по направлению или городу вылета. Условия поиска проверяются отдельно. Пустой список отключает фильтр.'),
+    el('label',{},'Слова направления через запятую',field),
     row(button('Сгенерировать',async()=>{ field.value=(await act()).words.join(', '); }),
       button('Сохранить',async()=>{ await act(csv(field.value)); await navigate('searches'); },true))));
 }

@@ -398,7 +398,8 @@ test('ineligible or entity-owned URL text cannot supply a fare in the Telegram h
 });
 
 test('whole-post primary retries durably and delivers an unscaled Pattaya per-person quote through the host', async t => {
-  const { wholePostParser, WHOLE_POST_VERSION } = await import('./wholePost');
+  const { wholePostParser, WHOLE_POST_VERSION, prepareWholePost, decodeWholePost } = await import('./wholePost');
+  const { parseStage1 } = await import('../parser/stage1');
   const { aiModel } = await import('./aiModel');
   const { openSearchAi } = await import('./searchAi');
   const { readProductionPricing } = await import('./productionPricing');
@@ -428,6 +429,49 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   const modelContent = (content: string) => ({ choices: [{ finish_reason: 'stop',
     message: { content } }] } as Awaited<ReturnType<ReturnType<typeof import('./wholePost').openAiWholePostTransport>>>);
   const response = (offers: unknown[]) => modelContent(JSON.stringify({ offers }));
+  for (const [destination, destinationId, tags, printed, originId] of [
+    ['Хургада', 'HRG', '#Новый_Год #СПб', 'СПб', 'LED'],
+    ['Пхукет', 'HKT', '#Новый_Год #СПб', 'СПб', 'LED'],
+    ['Пхукет', 'HKT', '#Москва #Новый_Год', 'Москва', 'MOW'],
+    ['Пхукет', 'HKT', '#Новый_Год #Поволжье #Самара', 'Самара', 'KUF'],
+    ['Пхукет', 'HKT', '#Нижний_Новгород #Поволжье', 'Нижний_Новгород', 'GOJ'],
+    ['Пхукет', 'HKT', '#Москва #СПб', 'СПб', undefined],
+    ['Пхукет', 'HKT', '#СПб_скидки', 'СПб', undefined],
+    ['Пхукет', 'HKT', '#Новый_Год\nТрансфер: #СПб', 'СПб', undefined],
+  ] as const) {
+    for (const separator of ['\n', ' ']) {
+      const text = [`${destination}, 6 ночей`, `Вылет из: ${tags}`, 'Даты: 12.01.27 - 18.01.27',
+        'Цена: 36800P', '🎁 Промокод', 'Бронировать: https://book.example/deal'].join(separator);
+      const raw = manual(100, text);
+      const local = await parseStage1(raw);
+      assert.ok(local.status !== 'retryable-failure');
+      const line = (n: number) => separator === '\n' ? `T${n}` : 'T1';
+      const row = { first: 'T1', last: 'T' + text.split('\n').length, tripType: 'package',
+        destination: { line: 'T1', excerpt: destination, value: destination },
+        start: { line: line(3), excerpt: '12.01.27', value: '2027-01-12' }, end: null,
+        nights: { line: 'T1', excerpt: '6 ночей', value: 6 }, link: null,
+        price: { line: line(4), excerpt: '36800P', kind: 'exact', amount: '36800',
+          maximum: null, currency: 'RUB', basis: 'unknown' } };
+      const decoded = [null, { line: line(2), excerpt: printed, value: printed }].map(origin =>
+        decodeWholePost(raw, prepareWholePost(raw), response([{ ...row, origin }])).candidates);
+      for (const candidates of [local.candidates, ...decoded]) {
+        if (!originId) {
+          assert.ok(candidates.every(c => !c.terms.originId), tags);
+          continue;
+        }
+        assert.equal(candidates.length, 1, tags);
+        const [{ terms, evidence }] = candidates;
+        assert.equal(terms.originId, originId, tags);
+        assert.equal(terms.destinationId, destinationId);
+        assert.equal(terms.departureDate, '2027-01-12');
+        assert.equal(terms.nights, 6);
+        assert.deepEqual(terms.quote?.original, { kind: 'exact', amount: { amount: '36800', currency: 'RUB' } });
+        const locator = evidence.originId?.locators[0];
+        assert.ok(locator?.kind === 'text' && resolvesEvidenceLocator(locator, raw));
+        assert.equal(text.slice(locator.span.start, locator.span.end), printed);
+      }
+    }
+  }
   const parser = wholePostParser({ ...ports.parsing.parser, async parse() {
     fallbackCalls++;
     throw new Error('Approved posts must use the whole-post model');
@@ -524,6 +568,8 @@ test('whole-post primary retries durably and delivers an unscaled Pattaya per-pe
   await until(() => replayTicks > 0);
   assert.equal(replayAttempts, 0);
   assert.equal(ai.shouldSkip('Анталья'), true);
+  assert.equal(ai.shouldSkip('Хургада, 6 ночей\nВылет из: #Новый_Год #СПб'), true);
+  assert.equal(ai.shouldSkip('Пхукет, 6 ночей\nВылет из: #Новый_Год #СПб'), false);
   const defaults = newProfile().value.profile;
   const family = profile('thai-family', 2, 1, { ...defaults.hard, destinationIds: ['TH'] });
   f.add({ ...family, notifications: defaults.notifications, showPotentialOffers: defaults.showPotentialOffers });

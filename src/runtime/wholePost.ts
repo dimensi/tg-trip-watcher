@@ -5,7 +5,7 @@ import { keywordLocalVersion, OfferCandidateSchema, type EvidenceLocator, type O
 import { isEligibleInlineUrl, scanInlineLinks } from '../domain/inlineLinks';
 import { resolveStage1Date, stage1DateToken, stage1NextDay } from '../parser/stage1Dates';
 import { packageForCity, readScopedPrice } from '../parser/stage1Local';
-import { normalizeStage1Geo } from '../parser/stage1Vocabulary';
+import { normalizeStage1Geo, taggedDepartureCities } from '../parser/stage1Vocabulary';
 import { AiBudgetExceeded, type OpenAiCosts, type WholePostDecodeIssue, type WholePostDiagnostic,
   type WholePostRejection } from '../reports/openAiCosts';
 import type { RevisionParser } from '../services/travelPorts';
@@ -282,6 +282,19 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
       const geo = value.safeParse(key === 'origin' && data.origin == null && audience.length === 1 ? audience[0] : data[key]);
       const name = geo.success && geo.data.value.replace(/^#/u, '');
       const place = name && normalizeStage1Geo(name, 'route');
+      if (key === 'origin' && data.tripType !== 'hotel') {
+        const tagged = [...lines].flatMap(([id, line]) => allowed(id, true) && order.indexOf(id) <= last
+          ? taggedDepartureCities(line.text).map(city => ({ line, city })) : []);
+        if (tagged.length) {
+          const { line, city } = tagged[0];
+          const source = prepared.fields[line.field];
+          const proof = evidence(line.field, source.offset(line.start + city.start), source.offset(line.start + city.end));
+          if (tagged.length !== 1 || !proof || (place && place.id !== city.id)) { lostFields++; continue; }
+          terms.originId = city.id;
+          facts.originId = proof;
+          continue;
+        }
+      }
       if (!geo.success || !name) { if (data[key] != null) lostFields++; continue; }
       if (!place) {
         const combined = /^([^()]+)\s*\(([^()]+)\)$/u.exec(name);
@@ -306,6 +319,7 @@ export function decodeWholePost(message: RawSourceMessage, prepared: ReturnType<
           const local = normalizeStage1Geo(candidate, 'route');
           if (local?.id !== place.id || local.airport !== place.airport) return [];
           const left = line.text.slice(0, token.index);
+          if (left.endsWith('#') && /^[\p{M}\d_]/u.test(line.text.slice(token.index + candidate.length))) return [];
           const origin = /(?:^|\s)(?:из|откуда)\s*:?\s*#?$/iu.test(left)
             || audience.some(item => item.line === id && item.value.toLowerCase() === candidate.toLowerCase());
           const heading = !/[\p{L}\p{N}]/u.test(left) || /(?:^|\s)(?:в|на)\s+#?$/iu.test(left);

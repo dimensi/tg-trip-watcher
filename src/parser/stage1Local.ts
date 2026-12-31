@@ -2,7 +2,7 @@ import { OfferCandidateSchema, PriceQuoteSchema, type EvidenceLocator, type Offe
   type RawSourceMessage, isUtf16Span } from '../domain';
 import { inlineLinks, isEligibleInlineUrl, scanInlineLinks, type InlineLink } from '../domain/inlineLinks';
 import { resolveStage1Date, stage1DateToken, stage1NextDay } from './stage1Dates';
-import { normalizeStage1Geo, stage1CityWithinCountry } from './stage1Vocabulary';
+import { normalizeStage1Geo, stage1CityWithinCountry, taggedDepartureCities } from './stage1Vocabulary';
 
 export { inlineLinks } from '../domain/inlineLinks';
 
@@ -636,8 +636,8 @@ export const packageForCity = /^[\p{L}][\p{L} -]{0,40} +для +([\p{L}-]+) +н�
 const audienceOrigin = new RegExp(packageForCity.source, 'dgiu');
 const stayDestination = /\b\d{1,3}[ \t]+ноч(?:ей|и|ь)[ \t]+(?:на|в)[ \t]+([\p{L}-]+)[ \t]+за[ \t]+\d/dgiu;
 const pricedInclusions = /(?<!\p{L})перел[её]т\p{L}*[^\n]*проживани\p{L}*[^\n]*в цене(?!\p{L})/dgiu;
-const directOrigin = /(?:^|[;\n|•])[ \t]*вылет из[ \t]*:[ \t]*#?([\p{L}]+(?:-[\p{L}]+)*)(?!\p{L})/dgiu;
-const directDates = new RegExp(String.raw`(?:^|[;\n|•])[ \t]*даты[ \t]*:[ \t]*(${stage1DateToken})[ \t]*[–—-][ \t]*(${stage1DateToken})`, 'dgiu');
+const directOrigin = /(?:^|[;\n|•])[ \t]*вылет из[ \t]*:[ \t]*([\p{L}]+(?:-[\p{L}]+)*)(?!\p{L})/dgiu;
+const directDates = new RegExp(String.raw`(?:^|[;\n|•]|#[\p{L}\d_-]+(?=[ \t]))[ \t]*даты[ \t]*:[ \t]*(${stage1DateToken})[ \t]*[–—-][ \t]*(${stage1DateToken})`, 'dgiu');
 
 const numberToken = String.raw`(?:\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,5}|\d{1,18})(?:[.,]\d{1,2}(?!\d))?`;
 const currencyToken = String.raw`(?:₽|[PР]|руб(?:лей|ля|ль|\.)?|RUB|EUR|USD|€|доллар(?:ов|а)?[ \t]+США|евро|THB|AED|CNY|TRY|GBP)`;
@@ -1162,7 +1162,9 @@ export function parseStage1Scope(message: RawSourceMessage, scope: Scope, saniti
   const directions = local(directionPattern);
   const publication = message.postedAt.slice(0, 10);
   const title = local(directTitle, 1)[0];
-  const titledOrigin = local(directOrigin, 1)[0];
+  const tagged = title ? taggedDepartureCities(body) : [];
+  const titledOrigin = tagged.length === 1 ? { raw: tagged[0].name,
+    span: { field, start: start + tagged[0].start, end: start + tagged[0].end } } : local(directOrigin, 1)[0];
   const titledStart = local(directDates, 1)[0];
   const titledEnd = local(directDates, 2)[0];
   const directStart = titledStart && resolveStage1Date(titledStart.raw, publication);

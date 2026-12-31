@@ -71,6 +71,23 @@ export function normalizeStage1Geo(raw: string, context: 'place' | 'route' | 'ca
   return undefined;
 }
 
+// Telegram mixes cities, regions and campaign tags in the same departure field.
+// Keep offsets in the original string so only the city itself becomes evidence.
+export function taggedDepartureCities(text: string) {
+  const fields = /(?:^|[;\n|•]|ноч(?:ей|и|ь)(?= )) *вылет из *: *(#[\p{L}\p{M}\d_-]+(?:[ ,/]+#[\p{L}\p{M}\d_-]+)*)/dgiu;
+  const result = [];
+  for (const field of text.replace(/[\t\p{Zs}]/gu, ' ').matchAll(fields)) {
+    for (const tag of field[1].matchAll(/#([\p{L}\p{M}\d_-]+)/gu)) {
+      const name = tag[1].replaceAll('_', ' ');
+      const city = normalizeStage1Geo(name);
+      if (!city || !Object.hasOwn(cities, city.id)) continue;
+      const start = field.indices![1][0] + tag.index + 1;
+      result.push({ id: city.id, name, start, end: start + tag[1].length });
+    }
+  }
+  return result;
+}
+
 // Only mappings for resolved cities in this parser's finite vocabulary.
 const cityCountries: Readonly<Record<string, string>> = {
   MOW: 'RU', LED: 'RU', KZN: 'RU', SVX: 'RU', KUF: 'RU', OVB: 'RU', VVO: 'RU', AER: 'RU',
